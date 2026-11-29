@@ -1,8 +1,9 @@
 # Proxy unico: web em "/" e api em "/api/*" (prefixo removido).
 # SITE_ADDRESS: "localhost" em dev (tls internal); em prod use o dominio real
 # e remova "tls internal" via compose.prod (certificado automatico).
+# Cabecalhos: a API ja envia nosniff, Referrer-Policy, CSP e CORP; o Caddy usa "?" (so define se ausente).
 {
-	admin 0.0.0.0:2019
+	admin localhost:2019
 }
 
 {$SITE_ADDRESS:localhost} {
@@ -19,8 +20,8 @@
 
 	header {
 		Strict-Transport-Security "max-age=31536000"
-		X-Content-Type-Options nosniff
-		Referrer-Policy strict-origin-when-cross-origin
+		?X-Content-Type-Options nosniff
+		?Referrer-Policy strict-origin-when-cross-origin
 		Permissions-Policy "microphone=(self)"
 	}
 }

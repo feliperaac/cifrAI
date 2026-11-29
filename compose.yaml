@@ -21,8 +21,8 @@ services:
       ORACLE_USER: ${ORACLE_USER:-CIFRAI_APP}
       ORACLE_PASSWORD: ${ORACLE_PASSWORD:?defina ORACLE_PASSWORD no .env}
       SESSION_SECRET: ${SESSION_SECRET:?defina SESSION_SECRET no .env}
-      # O api so e alcancavel pelo Caddy (rede interna): confia no X-Forwarded-For dele.
-      TRUST_PROXY: 'true'
+      # Confia no X-Forwarded-For so do Caddy (IP fixo na rede interna, ver networks.internal).
+      TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}
     extra_hosts:
       - 'host.docker.internal:host-gateway'
@@ -86,7 +86,9 @@ services:
     cpus: 0.5
     restart: unless-stopped
     logging: *logging
-    networks: [internal]
+    networks:
+      internal:
+        ipv4_address: 172.31.250.10
 
   # One-shot: docker compose --profile migrate run --rm migrate [info|validate|migrate]
   migrate:
@@ -111,6 +113,9 @@ services:
 
 networks:
   internal:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
 
 volumes:
   caddy_data:

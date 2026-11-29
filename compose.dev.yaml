@@ -16,7 +16,7 @@ services:
       # preserva node_modules instalados na imagem
       - /repo/apps/api/node_modules
     ports:
-      - '${API_DEV_PORT:-3000}:3000'
+      - '127.0.0.1:${API_DEV_PORT:-3000}:3000'
 
   web:
     image: cifrai-web-dev:${IMAGE_TAG:-local}

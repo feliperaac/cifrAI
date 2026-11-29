@@ -3,9 +3,9 @@
 > Fonte da verdade do andamento. Leia antes de agir; atualize ao terminar.
 > Legenda: `[ ]` pendente · `[~]` em andamento · `[x]` concluído (exige entrada no `validation_log.md`) · `[!]` bloqueado
 
-**Última atualização:** 2026-11-17
+**Última atualização:** 2026-11-29
 **Fase atual:** F1 — Núcleo do produto (F0 concluída)
-**Próxima tarefa:** F1-21 (endurecimento da autenticação), depois F1-08 (endpoints). F1-03 e F1-15 quando o usuário quiser
+**Próxima tarefa:** F1-08 (endpoints; registrar rotas dentro do escopo `/v1` do `app.ts`). F1-03 e F1-15 quando o usuário quiser
 **Ambiente:** VM dev (Oracle 19c local) · VM prod: ainda não provisionada
 
 ## Regras de uso
@@ -41,7 +41,7 @@
 - [x] F1-05 `frontend-ui` Tipos de exercício: múltipla escolha, associar pares, ordenar, montar acorde, "praticou no violão?" (auto-avaliação) (VL-0026, verificado pelo usuário; schema estendido com chordIds no practice_timer e chordId nos pares do match_pairs)
 - [x] F1-06 `backend-api` Auth (e-mail + senha com argon2, sessão por cookie httpOnly) e modo convidado (VL-0030; ADR-0004; revisão de segurança sem bloqueios)
 - [x] F1-07 `oracle-db` Modelo de progresso: usuários, progresso por lição, log de XP, streak, cartões de revisão. ADR-0002: provar `executeMany`+`batchErrors` em thin mode no 19c e `ON DELETE CASCADE` (VL-0029; migrações V005..V023 aplicadas no Oracle de dev; verificado do zero)
-- [ ] F1-21 `backend-api` + `devops-infra` Endurecimento da autenticação (achados do security-reviewer, VL-0030), ANTES da F1-08: (a) limite por e-mail incrementar antes do verify, com teste `Promise.all` (M1); (b) publicar portas de dev só em `127.0.0.1` e fixar `trustProxy` no IP do Caddy (M2); (c) normalizar senha em NFC antes de hash/verify/política; (d) exigir `Bearer ` no bypass de Origin e centralizar extração de credencial + CSRF num plugin para todo método não seguro em `/v1`; (e) rate limit em `/me` e `/logout`; (f) `Retry-After` no 429 por e-mail; (g) revogar a sessão do cookie anterior no login; (h) validar a resposta antes do `setCookie`; (i) corrigir ADR-0004 §4; (j) Caddy: cabeçalhos sem duplicidade e `admin localhost:2019`
+- [x] F1-21 `backend-api` + `devops-infra` Endurecimento da autenticação (achados do security-reviewer, VL-0030), ANTES da F1-08: (a) limite por e-mail incrementar antes do verify, com teste `Promise.all` (M1); (b) publicar portas de dev só em `127.0.0.1` e fixar `trustProxy` no IP do Caddy (M2); (c) normalizar senha em NFC antes de hash/verify/política; (d) exigir `Bearer ` no bypass de Origin e centralizar extração de credencial + CSRF num plugin para todo método não seguro em `/v1`; (e) rate limit em `/me` e `/logout`; (f) `Retry-After` no 429 por e-mail; (g) revogar a sessão do cookie anterior no login; (h) validar a resposta antes do `setCookie`; (i) corrigir ADR-0004 §4; (j) Caddy: cabeçalhos sem duplicidade e `admin localhost:2019` (VL-0031)
 - [ ] F1-08 `backend-api` Endpoints: currículo, progresso, XP, streak, meta diária
 - [~] F1-09 `frontend-ui` Trilha de unidades (mapa estilo Duolingo), perfil, meta diária, streak (VL-0028, aguarda verificação visual do usuário)
 - [ ] F1-10 `backend-api` Revisão espaçada (SM-2 simplificado) para cifras e acordes
@@ -102,7 +102,7 @@ _Nenhum._
 - **Ambiente:** stack dev no ar (`HTTP_PORT=8088 HTTPS_PORT=8443 docker compose -f compose.yaml -f compose.dev.yaml up -d`); web em `http://192.168.20.234:5173`, galeria em `/dev/acordes`. Portas 80/443 e os containers `arasuper-app` e `proxy-nginx` são do usuário: não tocar. Node local 20 (projeto exige 24: CI e Docker usam 24). pnpm em `~/.local/bin`.
 - **Segredos:** `.env` e `.mcp.json` são do usuário e ficam fora do git; nunca ler nem imprimir valores. Testar o CI sempre com o `.env.example`.
 - **Repositório:** `git@github.com:feliperaac/cifrAI.git` (público), branch `main`. Todo push de código dispara o CI e publica imagens no GHCR; commits só de `*.md` e `docs/**` não disparam.
-- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-21 (endurecimento da auth), depois F1-08. Próximo VL: 0031.
+- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-08. Próximo VL: 0032.
 - **Aguardam o usuário:** decisões de F1-01 (teto de XP 100, categorias de lição, XP por exercício, mínimo de exercícios), valores de XP de repetição (20%) e teto diário (500) propostos no ADR-0002, preferência de dedilhado (G 2-1-3 ou 3-2-4; A 1-2-3), se entra acorde com pestana (F/Bm).
 - **Próximas (ordem):** F1-21 (endurecimento da auth, antes da F1-08), F1-08 (endpoints currículo/progresso/sync), F1-10 (SM-2), F1-11 (outbox/sync sobre o `EventStore`), F1-03 (Fretboard; o `FretboardInput` da F1-05 já existe), F1-15 (quizzes de identificar acorde, só com go-ahead; parte do schema já feita), F1-12 (E2E Playwright com projetos mobile 360×640 e desktop 1280×800, ADR-0003). Depois F2 (conteúdo, base Carlevaro/Tárrega, pizzicato na F2-06), F3 (áudio), F4 (APK), F5 (produção, F5-06 LGPD/auth).
 - **Ferramentas:** `gh` 2.105 instalado e logado como `feliperaac` (issues no GitHub, rótulos de triagem criados; `docs/agents/*` e seção "Agent skills" no CLAUDE.md). Extensão do Chrome serve para conferir telas (a janela não redimensiona; usar DevTools do usuário para 360/768). Agentes não devem tocar no `.env`; `pnpm validate --stack` derruba a stack dev ao final (subir de novo: comando acima).

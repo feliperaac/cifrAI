@@ -84,7 +84,8 @@ export class AuthService {
     return { token, session };
   }
 
-  async register(req: RegisterRequest): Promise<IssuedSession> {
+  async register(input: RegisterRequest): Promise<IssuedSession> {
+    const req = { ...input, password: input.password.normalize('NFC') };
     const problem = checkPasswordPolicy(req.password, req.email);
     if (problem) throw new AppError(400, 'WEAK_PASSWORD', WEAK_MESSAGES[problem]);
 
@@ -122,7 +123,9 @@ export class AuthService {
     };
   }
 
-  async login(req: LoginRequest): Promise<IssuedSession> {
+  /** `previousToken`: sessao do cookie anterior, revogada so apos o login bem-sucedido. */
+  async login(input: LoginRequest, previousToken?: string): Promise<IssuedSession> {
+    const req = { ...input, password: input.password.normalize('NFC') };
     const user = await this.deps.store.findUserByEmail(req.email);
     // Mesma resposta e mesmo custo de CPU para e-mail inexistente e senha errada.
     const ok = user
@@ -134,6 +137,7 @@ export class AuthService {
     const now = this.now();
     const { token, session } = this.buildSession(user.id, req.delivery, now);
     await this.deps.store.createSession(session, now);
+    if (previousToken) await this.logout(previousToken);
     return { user: toAuthUser(user), token, expiresAt: session.expiresAt, delivery: req.delivery };
   }
 

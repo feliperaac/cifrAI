@@ -1,8 +1,46 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 // Variaveis vazias no compose (VAR=) chegam como string vazia; tratamos como ausentes.
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
 const opt = <T extends z.ZodType>(schema: T) => z.preprocess(emptyToUndefined, schema);
+
+const PROXY_KEYWORDS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+/** IP, CIDR (`10.0.0.0/8`, `fd00::/8`) ou apelido do proxy-addr (`loopback`, `linklocal`, `uniquelocal`). */
+function isTrustedProxyEntry(entry: string): boolean {
+  if (PROXY_KEYWORDS.has(entry)) return true;
+  const [addr, prefix, ...rest] = entry.split('/');
+  const family = isIP(addr ?? '');
+  if (family === 0 || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  if (!/^\d{1,3}$/.test(prefix)) return false;
+  return Number(prefix) <= (family === 4 ? 32 : 128);
+}
+
+/**
+ * `false` (padrao) ou lista separada por virgula de IPs/CIDRs dos proxies confiaveis. `true` e rejeitado de
+ * proposito: confiaria em qualquer X-Forwarded-For e deixaria o limite por IP forjavel.
+ */
+const trustProxySchema = z
+  .string()
+  .default('false')
+  .transform((v, ctx): false | string[] => {
+    const raw = v.trim();
+    if (raw.toLowerCase() === 'false') return false;
+    const entries = raw
+      .split(',')
+      .map((x) => x.trim())
+      .filter((x) => x !== '');
+    if (entries.length === 0 || !entries.every(isTrustedProxyEntry)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: "use 'false' ou uma lista de IP/CIDR do proxy separada por virgula (nunca 'true')",
+      });
+      return z.NEVER;
+    }
+    return entries;
+  });
 
 const envSchema = z.object({
   NODE_ENV: opt(z.enum(['development', 'test', 'production']).default('production')),
@@ -29,8 +67,8 @@ const envSchema = z.object({
       (v) => !v.startsWith('CHANGE_ME'),
       'defina um valor real (placeholder do .env.example)',
     ),
-  // true so atras do proxy (Caddy): faz req.ip vir de X-Forwarded-For. Exposta direto, seria forjavel.
-  TRUST_PROXY: opt(z.enum(['true', 'false']).default('false')),
+  // IP/CIDR do proxy (Caddy) cujo X-Forwarded-For e confiavel; 'false' (padrao) ignora o cabecalho.
+  TRUST_PROXY: opt(trustProxySchema),
   // Origens extras aceitas na checagem anti-CSRF (alem da propria origem), separadas por virgula.
   APP_ORIGINS: opt(z.string().default('')),
   READY_TIMEOUT_MS: opt(z.coerce.number().int().min(100).max(30000).default(2000)),
@@ -50,7 +88,8 @@ export interface AppConfig {
     schema: string;
   };
   sessionSecret: string;
-  trustProxy: boolean;
+  /** `false` ou lista de IP/CIDR repassada ao `trustProxy` do Fastify. */
+  trustProxy: false | string[];
   allowedOrigins: string[];
   readyTimeoutMs: number;
 }
@@ -84,7 +123,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       schema: e.ORACLE_SCHEMA,
     },
     sessionSecret: e.SESSION_SECRET,
-    trustProxy: e.TRUST_PROXY === 'true',
+    trustProxy: e.TRUST_PROXY,
     allowedOrigins: e.APP_ORIGINS.split(',')
       .map((o) => o.trim())
       .filter((o) => o !== ''),

@@ -4,6 +4,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import { registerCredentials } from './auth/csrf.js';
 import { createArgon2Hasher } from './auth/password.js';
 import { AuthService } from './auth/service.js';
 import type { AppConfig } from './config.js';
@@ -107,13 +108,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       hasher: createArgon2Hasher(),
       sessionSecret: config.sessionSecret,
     });
-  await app.register(async (scope) =>
-    authRoutes(scope, {
-      auth,
-      allowedOrigins: config.allowedOrigins,
-      limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS,
-    }),
-  );
+  // Escopo unico de /v1: credencial + CSRF/Origin valem para toda rota registrada aqui dentro.
+  await app.register(async (v1) => {
+    registerCredentials(v1, { allowedOrigins: config.allowedOrigins });
+    authRoutes(v1, { auth, limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS });
+  });
 
   app.get('/health', async () => ({ status: 'ok' }));
 

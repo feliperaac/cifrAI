@@ -8,6 +8,8 @@ import type { AuthLimits } from '../routes/auth.js';
 export const LOOSE_LIMITS: AuthLimits = {
   registerPerIp: { max: 1000, windowMs: 60_000 },
   loginPerIp: { max: 1000, windowMs: 60_000 },
+  mePerIp: { max: 1000, windowMs: 60_000 },
+  logoutPerIp: { max: 1000, windowMs: 60_000 },
   loginFailuresPerEmail: { max: 1000, windowMs: 60_000 },
 };
 
@@ -236,6 +238,8 @@ export function defineAuthHttpSuite(name: string, makeApp: MakeApp): void {
         limits: {
           registerPerIp: { max: 2, windowMs: 60_000 },
           loginPerIp: { max: 100, windowMs: 60_000 },
+          mePerIp: { max: 1000, windowMs: 60_000 },
+          logoutPerIp: { max: 1000, windowMs: 60_000 },
           loginFailuresPerEmail: { max: 3, windowMs: 60_000 },
         },
       });
@@ -260,10 +264,10 @@ export function defineAuthHttpSuite(name: string, makeApp: MakeApp): void {
         );
       }
       expect(codes).toEqual([401, 401, 401, 429, 429]);
-      // com o e-mail travado, ate a senha certa e barrada
-      expect((await post(app, '/v1/auth/login', { email, password: PASSWORD })).statusCode).toBe(
-        429,
-      );
+      // com o e-mail travado, ate a senha certa e barrada, e informa quando tentar de novo
+      const locked = await post(app, '/v1/auth/login', { email, password: PASSWORD });
+      expect(locked.statusCode).toBe(429);
+      expect(Number(locked.headers['retry-after'])).toBeGreaterThan(0);
       // outro e-mail nao e afetado
       expect(
         (await post(app, '/v1/auth/login', { email: newEmail(), password: PASSWORD })).statusCode,
@@ -280,6 +284,101 @@ export function defineAuthHttpSuite(name: string, makeApp: MakeApp): void {
         );
       }
       expect(l).toEqual([401, 401, 429]);
+    });
+
+    it('limite por e-mail: requisicoes paralelas nao furam o limite (M1)', async () => {
+      const { app } = await create({
+        limits: { ...LOOSE_LIMITS, loginFailuresPerEmail: { max: 3, windowMs: 60_000 } },
+      });
+      const email = newEmail();
+      await post(app, '/v1/auth/register', { email, password: PASSWORD });
+      const results = await Promise.all(
+        Array.from({ length: 12 }, () =>
+          post(app, '/v1/auth/login', { email, password: 'errada-errada-1' }),
+        ),
+      );
+      const codes = results.map((r) => r.statusCode);
+      expect(codes.filter((c) => c === 401)).toHaveLength(3);
+      expect(codes.filter((c) => c === 429)).toHaveLength(9);
+      expect(results.find((r) => r.statusCode === 429)!.headers['retry-after']).toBeDefined();
+    });
+
+    it('senha e normalizada em NFC: forma decomposta e composta sao a mesma senha', async () => {
+      const { app } = await create();
+      const email = newEmail();
+      const composed = 'coração-violão-12'; // NFC
+      const decomposed = composed.normalize('NFD');
+      expect(decomposed).not.toBe(composed);
+      expect((await post(app, '/v1/auth/register', { email, password: composed })).statusCode).toBe(
+        201,
+      );
+      expect((await post(app, '/v1/auth/login', { email, password: decomposed })).statusCode).toBe(
+        200,
+      );
+    });
+
+    it('Authorization que nao e Bearer nao dispensa a checagem de Origin', async () => {
+      const { app } = await create();
+      const reg = await post(app, '/v1/auth/register', { email: newEmail(), password: PASSWORD });
+      const cookie = sessionCookie(reg)!;
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/logout',
+        headers: {
+          host: HOST,
+          origin: 'https://evil.test',
+          authorization: 'Basic Zm9vOmJhcg==',
+          cookie: `${cookie.name}=${cookie.value}`,
+        },
+      });
+      expect(res.statusCode).toBe(403);
+      const still = await app.inject({
+        method: 'GET',
+        url: '/v1/auth/me',
+        headers: { cookie: `${cookie.name}=${cookie.value}` },
+      });
+      expect(still.statusCode).toBe(200);
+    });
+
+    it('login revoga a sessao do cookie anterior', async () => {
+      const { app } = await create();
+      const email = newEmail();
+      const reg = await post(app, '/v1/auth/register', { email, password: PASSWORD });
+      const old = sessionCookie(reg)!;
+      const oldHeader = { cookie: `${old.name}=${old.value}` };
+      const login = await post(app, '/v1/auth/login', { email, password: PASSWORD }, {
+        ...SAME_ORIGIN,
+        ...oldHeader,
+      } as never);
+      expect(login.statusCode).toBe(200);
+      const fresh = sessionCookie(login)!;
+      expect(fresh.value).not.toBe(old.value);
+      const oldMe = await app.inject({ method: 'GET', url: '/v1/auth/me', headers: oldHeader });
+      expect(oldMe.statusCode).toBe(401);
+      const newMe = await app.inject({
+        method: 'GET',
+        url: '/v1/auth/me',
+        headers: { cookie: `${fresh.name}=${fresh.value}` },
+      });
+      expect(newMe.statusCode).toBe(200);
+    });
+
+    it('rate limit por IP em GET /me e POST /logout', async () => {
+      const { app } = await create({
+        limits: {
+          ...LOOSE_LIMITS,
+          mePerIp: { max: 2, windowMs: 60_000 },
+          logoutPerIp: { max: 2, windowMs: 60_000 },
+        },
+      });
+      const me = [];
+      const out = [];
+      for (let i = 0; i < 3; i++) {
+        me.push((await app.inject({ method: 'GET', url: '/v1/auth/me' })).statusCode);
+        out.push((await post(app, '/v1/auth/logout', {})).statusCode);
+      }
+      expect(me).toEqual([401, 401, 429]);
+      expect(out).toEqual([204, 204, 429]);
     });
   });
 }

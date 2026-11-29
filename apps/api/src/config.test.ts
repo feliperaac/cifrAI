@@ -19,14 +19,25 @@ describe('loadConfig', () => {
   it('le os campos de sessao, proxy e origens', () => {
     const c = loadConfig({
       ...valid,
-      TRUST_PROXY: 'true',
+      TRUST_PROXY: ' 172.18.0.0/16 , 10.0.0.5 ',
       APP_ORIGINS: ' https://a.test , ,https://b.test',
     });
     expect(c.sessionSecret).toBe(valid.SESSION_SECRET);
-    expect(c.trustProxy).toBe(true);
+    expect(c.trustProxy).toEqual(['172.18.0.0/16', '10.0.0.5']);
     expect(c.allowedOrigins).toEqual(['https://a.test', 'https://b.test']);
     expect(c.oracle.schema).toBe('CIFRAI_MIG');
     expect(loadConfig(valid).trustProxy).toBe(false);
+  });
+
+  it('TRUST_PROXY: aceita false, IPv4/IPv6, CIDR e apelidos; rejeita true e lixo', () => {
+    const tp = (v: string) => loadConfig({ ...valid, TRUST_PROXY: v }).trustProxy;
+    expect(tp('false')).toBe(false);
+    expect(tp('')).toBe(false);
+    expect(tp('loopback,fd00::/8')).toEqual(['loopback', 'fd00::/8']);
+    expect(tp('::1')).toEqual(['::1']);
+    for (const bad of ['true', '1', '10.0.0.0/33', '10.0.0.1/', 'abc', '10.0.0.1,,x', '::1/129']) {
+      expect(() => tp(bad), bad).toThrow(/TRUST_PROXY/);
+    }
   });
 
   it('rejeita SESSION_SECRET curto sem vazar o valor', () => {

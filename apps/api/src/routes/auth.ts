@@ -6,17 +6,19 @@ import {
   RegisterRequestSchema,
   type AuthSessionResponse,
 } from '@cifrai/shared';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { isOriginAcceptable } from '../auth/csrf.js';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { AttemptLimiter } from '../auth/attempt-limiter.js';
+import { SESSION_COOKIE } from '../auth/csrf.js';
 import type { AuthService, IssuedSession } from '../auth/service.js';
 import { AppError } from '../errors.js';
 
-/** Prefixo `__Host-`: o navegador exige Secure, Path=/ e sem Domain, o que impede cookie de subdominio. */
-export const SESSION_COOKIE = '__Host-cifrai_sid';
+export { SESSION_COOKIE };
 
 export interface AuthLimits {
   registerPerIp: { max: number; windowMs: number };
   loginPerIp: { max: number; windowMs: number };
+  mePerIp: { max: number; windowMs: number };
+  logoutPerIp: { max: number; windowMs: number };
   /** Falhas de login por e-mail (so tentativas erradas contam). */
   loginFailuresPerEmail: { max: number; windowMs: number };
 }
@@ -24,17 +26,15 @@ export interface AuthLimits {
 export const DEFAULT_AUTH_LIMITS: AuthLimits = {
   registerPerIp: { max: 10, windowMs: 60 * 60 * 1000 },
   loginPerIp: { max: 20, windowMs: 15 * 60 * 1000 },
+  mePerIp: { max: 120, windowMs: 60 * 1000 },
+  logoutPerIp: { max: 30, windowMs: 60 * 1000 },
   loginFailuresPerEmail: { max: 8, windowMs: 15 * 60 * 1000 },
 };
 
 export interface AuthRoutesOptions {
   auth: AuthService;
-  allowedOrigins: readonly string[];
   limits: AuthLimits;
 }
-
-const rateLimited = () =>
-  new AppError(429, 'RATE_LIMITED', 'Muitas tentativas. Aguarde um pouco e tente de novo.');
 
 function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
   void reply.setCookie(SESSION_COOKIE, token, {
@@ -55,29 +55,19 @@ const clearSessionCookie = (reply: FastifyReply): void => {
   });
 };
 
-/** Bearer tem prioridade sobre o cookie (cliente nativo nunca depende de cookie). */
-function extractToken(req: FastifyRequest): { token: string; via: 'bearer' | 'cookie' } | null {
-  const header = req.headers.authorization;
-  if (typeof header === 'string') {
-    const m = /^Bearer ([A-Za-z0-9_-]{20,128})$/.exec(header);
-    return m?.[1] ? { token: m[1], via: 'bearer' } : null;
-  }
-  const cookie = req.cookies[SESSION_COOKIE];
-  return cookie ? { token: cookie, via: 'cookie' } : null;
-}
-
 function respondIssued(reply: FastifyReply, issued: IssuedSession, status: number) {
   const body: AuthSessionResponse = {
     user: issued.user,
     expiresAt: issued.expiresAt.toISOString(),
     ...(issued.delivery === 'token' ? { sessionToken: issued.token } : {}),
   };
+  // Valida antes de qualquer efeito colateral: resposta invalida nao pode deixar cookie setado.
+  const payload = AuthSessionResponseSchema.parse(body);
   if (issued.delivery === 'cookie') setSessionCookie(reply, issued.token, issued.expiresAt);
-  return reply.status(status).send(AuthSessionResponseSchema.parse(body));
+  return reply.status(status).send(payload);
 }
 
 /** Chave por e-mail sem guardar o e-mail em claro na memoria do limitador nem em logs. */
-const emailKeys = new WeakMap<FastifyRequest, string>();
 const emailKey = (email: string) => createHash('sha256').update(email).digest('hex');
 
 export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void {
@@ -85,17 +75,13 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
   const rateLimitConfig = (l: { max: number; windowMs: number }) => ({
     rateLimit: { max: l.max, timeWindow: l.windowMs },
   });
-  const failuresPerEmail = app.createRateLimit({
+  const failuresPerEmail = new AttemptLimiter({
     max: limits.loginFailuresPerEmail.max,
-    timeWindow: limits.loginFailuresPerEmail.windowMs,
-    keyGenerator: (req) => emailKeys.get(req) ?? 'none',
+    windowMs: limits.loginFailuresPerEmail.windowMs,
   });
 
-  app.addHook('onRequest', async (req, reply) => {
+  app.addHook('onRequest', async (_req, reply) => {
     void reply.header('cache-control', 'no-store');
-    if (!isOriginAcceptable(req, { allowedOrigins: opts.allowedOrigins }, SESSION_COOKIE)) {
-      throw new AppError(403, 'CSRF_REJECTED', 'Origem da requisicao nao permitida.');
-    }
   });
 
   app.post(
@@ -111,39 +97,56 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
 
   app.post('/v1/auth/login', { config: rateLimitConfig(limits.loginPerIp) }, async (req, reply) => {
     const body = LoginRequestSchema.parse(req.body);
-    emailKeys.set(req, emailKey(body.email));
-    const status = await failuresPerEmail(req, { increment: false });
-    if (!status.isAllowed && (status.isExceeded || status.remaining <= 0)) throw rateLimited();
+    const key = emailKey(body.email);
+    // Reserva a tentativa ANTES do verify (que e assincrono): requisicoes paralelas nao furam o limite.
+    const slot = failuresPerEmail.take(key);
+    if (!slot.allowed) {
+      void reply.header('retry-after', String(slot.retryAfterSec));
+      throw new AppError(
+        429,
+        'RATE_LIMITED',
+        'Muitas tentativas. Aguarde um pouco e tente de novo.',
+      );
+    }
+    const previous = req.credential.via === 'cookie' ? req.credential.token : undefined;
     try {
-      const issued = await auth.login(body);
+      const issued = await auth.login(body, previous);
+      failuresPerEmail.refund(key);
       req.log.info({ userId: issued.user.id, delivery: issued.delivery }, 'auth.login');
       return respondIssued(reply, issued, 200);
     } catch (err) {
       if (err instanceof AppError && err.code === 'INVALID_CREDENTIALS') {
-        await failuresPerEmail(req);
         req.log.warn({ code: err.code }, 'auth.login.failed');
+      } else {
+        // Falha que nao e senha errada (ex.: banco fora) nao pode consumir o limite do usuario.
+        failuresPerEmail.refund(key);
       }
       throw err;
     }
   });
 
-  app.get('/v1/auth/me', async (req, reply) => {
-    const found = extractToken(req);
-    const session = found ? await auth.authenticate(found.token) : null;
-    if (!found || !session) {
-      if (found?.via === 'cookie') clearSessionCookie(reply);
+  app.get('/v1/auth/me', { config: rateLimitConfig(limits.mePerIp) }, async (req, reply) => {
+    const cred = req.credential;
+    const session = cred.via !== 'none' && cred.token ? await auth.authenticate(cred.token) : null;
+    if (!session) {
+      if (cred.via === 'cookie') clearSessionCookie(reply);
       throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
     }
-    if (session.refreshed && found.via === 'cookie') {
-      setSessionCookie(reply, found.token, session.expiresAt);
+    const body = MeResponseSchema.parse({ user: session.user });
+    if (session.refreshed && cred.via === 'cookie') {
+      setSessionCookie(reply, cred.token, session.expiresAt);
     }
-    return MeResponseSchema.parse({ user: session.user });
+    return body;
   });
 
-  app.post('/v1/auth/logout', async (req, reply) => {
-    const found = extractToken(req);
-    if (found) await auth.logout(found.token);
-    if (found?.via === 'cookie' || req.cookies[SESSION_COOKIE]) clearSessionCookie(reply);
-    return reply.status(204).send();
-  });
+  app.post(
+    '/v1/auth/logout',
+    { config: rateLimitConfig(limits.logoutPerIp) },
+    async (req, reply) => {
+      const cred = req.credential;
+      if (cred.via !== 'none' && cred.token) await auth.logout(cred.token);
+      if (cred.via === 'cookie') clearSessionCookie(reply);
+      return reply.status(204).send();
+    },
+  );
 }

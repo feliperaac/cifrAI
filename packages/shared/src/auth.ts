@@ -21,15 +21,24 @@ export const EmailSchema = z
 
 /**
  * Só tamanho aqui (o cliente pode reutilizar para feedback imediato). A lista de senhas comuns fica na
- * API: não vale o peso no bundle do cliente. Sem regras de composição (NIST SP 800-63B).
+ * API: não vale o peso no bundle do cliente. Sem regras de composição (NIST SP 800-63B). A senha é
+ * normalizada em NFC antes de medir o tamanho (o mesmo texto digitado em teclados/SO diferentes dá o mesmo hash).
  */
 export const NewPasswordSchema = z
   .string()
-  .min(PASSWORD_MIN_LENGTH, `A senha precisa de ao menos ${PASSWORD_MIN_LENGTH} caracteres.`)
-  .max(PASSWORD_MAX_LENGTH, `A senha pode ter no máximo ${PASSWORD_MAX_LENGTH} caracteres.`);
+  .transform((v) => v.normalize('NFC'))
+  .pipe(
+    z
+      .string()
+      .min(PASSWORD_MIN_LENGTH, `A senha precisa de ao menos ${PASSWORD_MIN_LENGTH} caracteres.`)
+      .max(PASSWORD_MAX_LENGTH, `A senha pode ter no máximo ${PASSWORD_MAX_LENGTH} caracteres.`),
+  );
 
 /** No login não se revalida a política (senhas antigas continuam entrando); só limita o tamanho. */
-export const LoginPasswordSchema = z.string().min(1).max(PASSWORD_MAX_LENGTH);
+export const LoginPasswordSchema = z
+  .string()
+  .transform((v) => v.normalize('NFC'))
+  .pipe(z.string().min(1).max(PASSWORD_MAX_LENGTH));
 
 /**
  * `cookie`: navegador/PWA (cookie httpOnly). `token`: APK Capacitor, que recebe o token opaco no corpo

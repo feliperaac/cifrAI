@@ -6,6 +6,7 @@ import {
   deriveDay,
   deriveLessonProgress,
   goalForDay,
+  mergeLessonProgress,
   resolveEventTime,
   streakAsOf,
   summarizeStreak,
@@ -362,5 +363,44 @@ describe('SyncRequestSchema', () => {
     const k = { effectiveTs: 'a', deviceId: 'd', clientSeq: 1, serverSeq: 1 };
     expect(compareCanonical(k, { ...k, serverSeq: 2 })).toBeLessThan(0);
     expect(compareCanonical({ ...k, deviceId: 'e' }, k)).toBeGreaterThan(0);
+  });
+});
+
+describe('mergeLessonProgress (progresso incremental da licao)', () => {
+  const fact = (effectiveTs: string, total: number, correct: number) => ({
+    effectiveTs,
+    exercisesTotal: total,
+    exercisesCorrect: correct,
+  });
+
+  it('somar lotes em qualquer divisao e igual a derivar tudo de uma vez', () => {
+    const facts = [
+      fact('2026-11-10T10:00:00.000Z', 5, 3),
+      fact('2026-11-08T09:00:00.000Z', 5, 5),
+      fact('2026-11-12T08:00:00.000Z', 0, 0),
+      fact('2026-11-11T08:00:00.000Z', 4, 1),
+      fact('2026-11-09T22:00:00.000Z', 5, 4),
+    ];
+    const whole = deriveLessonProgress(facts);
+    for (let cut = 0; cut <= facts.length; cut++) {
+      const a = facts.slice(0, cut);
+      const b = facts.slice(cut);
+      expect(mergeLessonProgress(deriveLessonProgress(a), b)).toEqual(whole);
+      expect(mergeLessonProgress(deriveLessonProgress(b), a)).toEqual(whole);
+    }
+  });
+
+  it('sem fatos novos devolve o anterior; sem anterior devolve so o novo; nota null nao apaga a melhor', () => {
+    const prev = deriveLessonProgress([fact('2026-11-10T10:00:00.000Z', 5, 5)]);
+    expect(mergeLessonProgress(prev, [])).toBe(prev);
+    expect(mergeLessonProgress(null, [])).toBeNull();
+    expect(mergeLessonProgress(null, [fact('2026-11-10T10:00:00.000Z', 0, 0)])).toMatchObject({
+      completions: 1,
+      bestScore: null,
+    });
+    expect(mergeLessonProgress(prev, [fact('2026-11-11T10:00:00.000Z', 0, 0)])).toMatchObject({
+      completions: 2,
+      bestScore: 100,
+    });
   });
 });

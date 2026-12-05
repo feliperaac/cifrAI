@@ -34,6 +34,15 @@ export interface ProgressRoutesOptions {
   limits: ProgressLimits;
 }
 
+/** `If-None-Match` com um ou mais validadores (fracos ou fortes) ou `*`. */
+function matchesEtag(header: string | undefined, etag: string): boolean {
+  if (header === undefined) return false;
+  return header
+    .split(',')
+    .map((v) => v.trim().replace(/^W\//, ''))
+    .some((v) => v === '*' || v === etag);
+}
+
 const perMinute = (max: number) => ({ rateLimit: { max, timeWindow: 60_000 } });
 
 /** Registrar DENTRO do escopo `/v1` do app.ts: la existem `req.credential` e a checagem de origem. */
@@ -65,12 +74,12 @@ export function progressRoutes(app: FastifyInstance, opts: ProgressRoutesOptions
     },
   );
 
-  // Conteudo publico (nao ha dado do aluno): cacheavel, validado por ETag = versao do curriculo.
+  // Conteudo publico (nao ha dado do aluno): cacheavel, validado por ETag = hash do curriculo serializado.
   app.get('/v1/curriculum', { config: perMinute(limits.readPerIpPerMin) }, async (req, reply) => {
-    const etag = `"${catalog.version}"`;
+    const etag = catalog.etag;
     void reply.header('etag', etag);
     void reply.header('cache-control', 'public, max-age=300');
-    if (req.headers['if-none-match'] === etag) return reply.status(304).send();
+    if (matchesEtag(req.headers['if-none-match'], etag)) return reply.status(304).send();
     return CurriculumResponseSchema.parse(catalog.curriculum);
   });
 }

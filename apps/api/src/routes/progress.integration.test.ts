@@ -4,6 +4,9 @@
 // Usa apenas usuarios f1-08-*@example.invalid e os remove (ON DELETE CASCADE) antes e depois.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { isUniqueViolation, mapOracleError } from '../db/errors.js';
+import { AppError } from '../errors.js';
+import { duplicateIndexesFromBatchErrors } from '../repositories/progress-repository.js';
 import { buildApp } from '../app.js';
 import { hexToUuid, uuidToBuffer } from '../auth/ids.js';
 import { loadConfig } from '../config.js';
@@ -156,7 +159,7 @@ describe.skipIf(!enabled)('rotas /v1/sync e /v1/progress (Oracle real)', () => {
       expect(st).toMatchObject({ XP: 20, V: 1, BEST: 1, LAST: row.D });
     });
 
-    it('corrida real na PK entre usuarios: um aceita, o outro EVENT_OWNED_BY_OTHER, sem 500', async () => {
+    it('corrida real na PK entre usuarios: um aceita, o outro EVENT_ID_CONFLICT (indistinguivel de conflito de hash), sem 500', async () => {
       const { app } = await make();
       const a = await registerUser(app);
       const b = await registerUser(app);
@@ -177,7 +180,7 @@ describe.skipIf(!enabled)('rotas /v1/sync e /v1/progress (Oracle real)', () => {
       const [ra, rb] = await Promise.all([send(a, deviceA), send(b, deviceB)]);
       expect([ra.statusCode, rb.statusCode]).toEqual([200, 200]);
       const codes = [ra, rb].map((r) => r.json().results[0].code ?? r.json().results[0].status);
-      expect(codes.sort()).toEqual(['EVENT_OWNED_BY_OTHER', 'accepted']);
+      expect(codes.sort()).toEqual(['EVENT_ID_CONFLICT', 'accepted']);
       expect(
         await count(`SELECT COUNT(1) AS N FROM PROGRESS_EVENTS WHERE ID = :id`, {
           id: uuidToBuffer(shared),
@@ -268,11 +271,146 @@ describe.skipIf(!enabled)('rotas /v1/sync e /v1/progress (Oracle real)', () => {
       }
     });
 
+    it('leituras por janela no Oracle: ultima meta antes da janela, progresso da licao, claims e cota diaria', async () => {
+      const { app, clock } = await make();
+      const u = await registerUser(app);
+      // a conta acabou de nascer: avanca o relogio do servidor para haver dias anteriores validos
+      clock.offsetMs = 10 * 86_400_000;
+      const serverNow = () => Date.now() + clock.offsetMs;
+      const device = randomUUID();
+      const send = (events: unknown[], guestId?: string) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/sync',
+          headers: u.bearer,
+          payload: {
+            deviceId: device,
+            sentAt: new Date(serverNow()).toISOString(),
+            ...(guestId ? { guestClaim: { guestId } } : {}),
+            events,
+          },
+        });
+      const at = (ago: number) => new Date(serverNow() - ago * 86_400_000).toISOString();
+      const goal = (goalXp: number, seq: number, ago: number) =>
+        lesson(device, { type: 'daily_goal.set', payload: { goalXp }, clientTs: at(ago) }, seq);
+      expect((await send([goal(50, 1, 4), goal(10, 2, 3)])).statusCode).toBe(200);
+      const store = createOracleProgressStore(db);
+      const read = async (from: string) =>
+        (await store.transaction((tx) => tx.goalEvents(u.id, from)))
+          .map((g) => [g.localDate, g.goalXp] as const)
+          .sort();
+      const day = (ago: number) =>
+        new Date(serverNow() - ago * 86_400_000 - 5 * 3600_000).toISOString().slice(0, 10);
+      // de -2 em diante nao ha meta na janela: so a ULTIMA anterior (10) vem como linha de base
+      expect(await read(day(2))).toEqual([[day(3), 10]]);
+      // a janela abrange as duas: ambas voltam, sem linha de base duplicada
+      expect(await read(day(4))).toEqual([
+        [day(4), 50],
+        [day(3), 10],
+      ]);
+      // data no futuro distante: so a canonica-ultima de todas
+      expect(await read('9999-12-31')).toEqual([[day(3), 10]]);
+
+      const l = (seq: number) => lesson(device, { clientTs: at(0.01) }, seq);
+      expect((await send([l(3), l(4)], randomUUID())).statusCode).toBe(200);
+      const progress = await store.transaction((tx) =>
+        tx.lessonProgress(u.id, ['u01.l01', 'u01.l02']),
+      );
+      expect(progress).toHaveLength(1);
+      expect(progress[0]).toMatchObject({ lessonId: 'u01.l01', completions: 2, bestScore: 100 });
+      expect(await store.transaction((tx) => tx.countGuestClaims(u.id))).toBe(1);
+      const dayStart = new Date(Math.floor(serverNow() / 86_400_000) * 86_400_000);
+      expect(await store.transaction((tx) => tx.countEventsReceivedSince(u.id, dayStart))).toBe(4);
+      expect(
+        await store.transaction((tx) =>
+          tx.countEventsReceivedSince(u.id, new Date(dayStart.getTime() + 86_400_000)),
+        ),
+      ).toBe(0);
+      const guestId = await db.withConnection(async (conn) => {
+        const r = await conn.execute<{ G: string }>(
+          `SELECT RAWTOHEX(GUEST_ID) AS G FROM GUEST_CLAIMS WHERE USER_ID = :u`,
+          { u: uuidToBuffer(u.id) },
+        );
+        return hexToUuid(r.rows![0]!.G);
+      });
+      const claim = await store.transaction((tx) => tx.findGuestClaim(guestId));
+      expect(claim?.userId).toBe(u.id);
+      expect(Math.abs(serverNow() - claim!.claimedAt.getTime())).toBeLessThan(60_000);
+    });
+
+    it('ORA-00060 real (deadlock entre duas transacoes) vira 503 DB_BUSY; ORA-00001 de outra constraint nao e corrida de PK', async () => {
+      const { app } = await make();
+      const a = await registerUser(app);
+      const b = await registerUser(app);
+      for (const u of [a, b]) {
+        await app.inject({
+          method: 'POST',
+          url: '/v1/sync',
+          headers: u.bearer,
+          payload: {
+            deviceId: randomUUID(),
+            sentAt: new Date().toISOString(),
+            events: [lesson(randomUUID(), {}, 1)],
+          },
+        });
+      }
+      const lockRow = (
+        conn: Parameters<Parameters<Database['withTransaction']>[0]>[0],
+        id: string,
+      ) =>
+        conn.execute(`SELECT 1 FROM USER_PROGRESS_STATE WHERE USER_ID = :u FOR UPDATE`, {
+          u: uuidToBuffer(id),
+        });
+      const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      const worker = (first: string, second: string) =>
+        db
+          .withTransaction(async (conn) => {
+            await lockRow(conn, first);
+            await pause(800);
+            await lockRow(conn, second);
+          })
+          .then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+      const outcomes = await Promise.all([worker(a.id, b.id), worker(b.id, a.id)]);
+      const failures = outcomes.filter((o) => o !== undefined);
+      expect(failures).toHaveLength(1);
+      expect((failures[0] as { errorNum?: number }).errorNum).toBe(60);
+      const mapped = mapOracleError(failures[0]) as AppError;
+      expect([mapped.statusCode, mapped.code, mapped.retryAfterSeconds]).toEqual([
+        503,
+        'DB_BUSY',
+        1,
+      ]);
+
+      // ORA-00001 real de GUEST_CLAIMS: nao e a PK do log, nem para isUniqueViolation nem para batchErrors
+      const guest = randomUUID();
+      const insertClaim = () =>
+        db.withTransaction(async (conn) => {
+          await conn.execute(`INSERT INTO GUEST_CLAIMS (GUEST_ID, USER_ID) VALUES (:g, :u)`, {
+            g: uuidToBuffer(guest),
+            u: uuidToBuffer(a.id),
+          });
+        });
+      await insertClaim();
+      const dup = await insertClaim().then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(isUniqueViolation(dup, 'PK_GUEST_CLAIMS')).toBe(true);
+      expect(isUniqueViolation(dup, 'PK_PROGRESS_EVENTS')).toBe(false);
+      expect(() =>
+        duplicateIndexesFromBatchErrors([{ message: (dup as Error).message, offset: 0 }]),
+      ).toThrow('ORA-00001');
+    }, 30_000);
+
     it('latencia: sync de 100 eventos fica abaixo de 500 ms p95 (criterio 9)', async () => {
       const { app } = await make({
         ...config.progress,
         syncPerUserPerMin: 1000,
         syncPerIpPerMin: 1000,
+        dailyEventQuota: 1_000_000,
       });
       const u = await registerUser(app);
       const device = randomUUID();

@@ -25,15 +25,21 @@ export type SyncRequest = z.infer<typeof SyncRequestSchema>;
 
 export const SYNC_RESULT_STATUSES = ['accepted', 'duplicate', 'rejected'] as const;
 
-/** Motivos de rejeição definitivos: o cliente remove o evento do outbox e guarda para diagnóstico. */
+/**
+ * Motivos de rejeição definitivos: o cliente remove o evento do outbox e guarda para diagnóstico.
+ * `EVENT_ID_CONFLICT` cobre também "id pertence a outro usuário": o cliente não distingue os dois casos
+ * (F1-22); a diferença fica só no log do servidor. `DAILY_QUOTA_EXCEEDED` e `GUEST_CLAIM_LIMIT` travam
+ * abuso e não aparecem no uso normal.
+ */
 export const SYNC_REJECT_CODES = [
   'INVALID_PAYLOAD',
   'UNSUPPORTED_SCHEMA_VERSION',
   'UNSUPPORTED_EVENT_TYPE',
   'UNKNOWN_CONTENT_REF',
   'EVENT_ID_CONFLICT',
-  'EVENT_OWNED_BY_OTHER',
   'GUEST_ALREADY_CLAIMED',
+  'GUEST_CLAIM_LIMIT',
+  'DAILY_QUOTA_EXCEEDED',
   'DEVICE_MISMATCH',
 ] as const;
 /** Avisos em eventos aceitos. */

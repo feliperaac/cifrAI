@@ -77,6 +77,9 @@ const envSchema = z.object({
   // Parametros do sync (ADR-0002); os padroes sao os aceitos pelo usuario.
   STREAK_BACKFILL_DAYS: opt(z.coerce.number().int().min(0).max(60).default(7)),
   GUEST_CLAIM_MAX_AGE_DAYS: opt(z.coerce.number().int().min(1).max(365).default(30)),
+  // Cota de eventos gravados por usuario por dia UTC e teto de guestIds por usuario (F1-22).
+  SYNC_DAILY_EVENT_QUOTA: opt(z.coerce.number().int().min(1).max(1_000_000).default(500)),
+  GUEST_CLAIMS_MAX_PER_USER: opt(z.coerce.number().int().min(1).max(100).default(3)),
   SYNC_RATE_PER_USER_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(30)),
   SYNC_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(60)),
 });
@@ -109,6 +112,8 @@ export interface ProgressConfig {
   guestClaimMaxAgeDays: number;
   syncPerUserPerMin: number;
   syncPerIpPerMin: number;
+  dailyEventQuota: number;
+  maxGuestClaimsPerUser: number;
 }
 
 export const DEFAULT_PROGRESS_CONFIG: ProgressConfig = {
@@ -116,6 +121,8 @@ export const DEFAULT_PROGRESS_CONFIG: ProgressConfig = {
   guestClaimMaxAgeDays: 30,
   syncPerUserPerMin: 30,
   syncPerIpPerMin: 60,
+  dailyEventQuota: 500,
+  maxGuestClaimsPerUser: 3,
 };
 
 export class ConfigError extends Error {
@@ -158,6 +165,8 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       guestClaimMaxAgeDays: e.GUEST_CLAIM_MAX_AGE_DAYS,
       syncPerUserPerMin: e.SYNC_RATE_PER_USER_PER_MIN,
       syncPerIpPerMin: e.SYNC_RATE_PER_IP_PER_MIN,
+      dailyEventQuota: e.SYNC_DAILY_EVENT_QUOTA,
+      maxGuestClaimsPerUser: e.GUEST_CLAIMS_MAX_PER_USER,
     },
   };
 }

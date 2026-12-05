@@ -17,6 +17,11 @@ export interface ExistingEvent {
   payloadHash: string;
 }
 
+export interface GuestClaimRow {
+  userId: string;
+  claimedAt: Date;
+}
+
 export interface DeviceRow {
   lastEffectiveTs: Date | null;
   lastClientSeq: number | null;
@@ -88,14 +93,23 @@ export interface ProgressTx {
   lockState(userId: string, defaultGoalXp: number): Promise<ProgressStateRow>;
   findEvents(ids: string[]): Promise<Map<string, ExistingEvent>>;
   findDevice(userId: string, deviceId: string): Promise<DeviceRow | null>;
-  findGuestClaim(guestId: string): Promise<string | null>;
+  findGuestClaim(guestId: string): Promise<GuestClaimRow | null>;
+  /** Quantos guestIds este usuario ja vinculou (teto por usuario, F1-22). */
+  countGuestClaims(userId: string): Promise<number>;
+  /** Eventos gravados para o usuario com `RECEIVED_AT >= since` (cota diaria, F1-22). */
+  countEventsReceivedSince(userId: string, since: Date): Promise<number>;
   /** false se o guestId ja estava vinculado (corrida entre usuarios). */
   insertGuestClaim(guestId: string, userId: string, now: Date): Promise<boolean>;
   addGuestClaimCount(guestId: string, count: number): Promise<void>;
   insertEvents(rows: NewEventRow[]): Promise<InsertEventsResult>;
   lessonEventsForDays(userId: string, dates: string[]): Promise<StoredLessonEvent[]>;
-  lessonEventsForLessons(userId: string, lessonIds: string[]): Promise<StoredLessonEvent[]>;
-  goalEvents(userId: string): Promise<StoredGoalEvent[]>;
+  /** Projecao atual das licoes (chave primaria): base para somar so os eventos novos. */
+  lessonProgress(userId: string, lessonIds: string[]): Promise<LessonProgressRow[]>;
+  /**
+   * Metas com `localDate >= fromDate` mais a ULTIMA meta (ordem canonica) anterior a `fromDate`: o
+   * suficiente para `goalForDay` em qualquer dia >= fromDate e para `currentGoal`, sem reler o historico.
+   */
+  goalEvents(userId: string, fromDate: string): Promise<StoredGoalEvent[]>;
   dailyActivity(userId: string, dates: string[]): Promise<DailyActivityRow[]>;
   dailyActivitySince(userId: string, fromDate: string): Promise<DailyActivityRow[]>;
   upsertDailyActivity(userId: string, rows: DailyActivityRow[]): Promise<void>;

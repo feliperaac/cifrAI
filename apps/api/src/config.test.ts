@@ -16,6 +16,19 @@ describe('loadConfig', () => {
     expect(c.nodeEnv).toBe('production');
   });
 
+  it('limites antiabuso do sync: padroes 500 eventos/dia e 3 claims; configuraveis; invalidos recusados', () => {
+    expect(loadConfig(valid).progress).toMatchObject({
+      dailyEventQuota: 500,
+      maxGuestClaimsPerUser: 3,
+    });
+    expect(
+      loadConfig({ ...valid, SYNC_DAILY_EVENT_QUOTA: '50', GUEST_CLAIMS_MAX_PER_USER: '5' })
+        .progress,
+    ).toMatchObject({ dailyEventQuota: 50, maxGuestClaimsPerUser: 5 });
+    expect(() => loadConfig({ ...valid, SYNC_DAILY_EVENT_QUOTA: '0' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...valid, GUEST_CLAIMS_MAX_PER_USER: 'x' })).toThrow(ConfigError);
+  });
+
   it('le os campos de sessao, proxy e origens', () => {
     const c = loadConfig({
       ...valid,

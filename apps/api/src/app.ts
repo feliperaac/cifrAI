@@ -91,11 +91,17 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       });
     }
     if (err instanceof AppError) {
+      if (err.retryAfterSeconds !== undefined) {
+        void reply.header('retry-after', String(err.retryAfterSeconds));
+      }
       return reply.status(err.statusCode).send(errorBody(err.code, err.message));
     }
     const oracleErr = mapOracleError(err);
     if (oracleErr) {
       req.log.error({ err }, 'database unavailable');
+      if (oracleErr.retryAfterSeconds !== undefined) {
+        void reply.header('retry-after', String(oracleErr.retryAfterSeconds));
+      }
       return reply.status(oracleErr.statusCode).send(errorBody(oracleErr.code, oracleErr.message));
     }
     const status = (err as FastifyError).statusCode;
@@ -134,6 +140,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       rules: {
         streakBackfillDays: cfg.streakBackfillDays,
         guestClaimMaxAgeDays: cfg.guestClaimMaxAgeDays,
+      },
+      limits: {
+        dailyEventQuota: cfg.dailyEventQuota,
+        maxGuestClaimsPerUser: cfg.maxGuestClaimsPerUser,
       },
       ...(opts.now ? { now: opts.now } : {}),
     });

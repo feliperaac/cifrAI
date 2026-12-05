@@ -307,6 +307,38 @@ export function deriveLessonProgress(
   };
 }
 
+/**
+ * Soma novas conclusões a um progresso já derivado. É exatamente `deriveLessonProgress` sobre
+ * (antigas + novas), porque contagem, máximo e mínimo/máximo de instantes são associativos e o log só
+ * cresce (cada evento entra uma vez, pela idempotência por `eventId`): dispensa reler o histórico.
+ */
+export function mergeLessonProgress(
+  previous: LessonProgressDerivation | null,
+  added: readonly LessonCompletionFact[],
+): LessonProgressDerivation | null {
+  const delta = deriveLessonProgress(added);
+  if (!delta) return previous;
+  if (!previous) return delta;
+  const best =
+    previous.bestScore === null
+      ? delta.bestScore
+      : delta.bestScore === null
+        ? previous.bestScore
+        : Math.max(previous.bestScore, delta.bestScore);
+  return {
+    completions: previous.completions + delta.completions,
+    bestScore: best,
+    firstCompletedAt:
+      delta.firstCompletedAt < previous.firstCompletedAt
+        ? delta.firstCompletedAt
+        : previous.firstCompletedAt,
+    lastCompletedAt:
+      delta.lastCompletedAt > previous.lastCompletedAt
+        ? delta.lastCompletedAt
+        : previous.lastCompletedAt,
+  };
+}
+
 export interface StreakSummary {
   /** Dias consecutivos terminando em `lastDate` (não depende de "hoje"). */
   current: number;

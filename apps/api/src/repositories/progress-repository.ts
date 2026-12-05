@@ -1,6 +1,6 @@
 import oracledb, { type Connection } from 'oracledb';
 import { hexToUuid, uuidToBuffer } from '../auth/ids.js';
-import { isUniqueViolation } from '../db/errors.js';
+import { isUniqueViolation, isUniqueViolationMessage } from '../db/errors.js';
 import type { Database } from '../db/oracle.js';
 import type {
   DailyActivityRow,
@@ -135,7 +135,7 @@ export function duplicateIndexesFromBatchErrors(errors: readonly BatchErrorLike[
   for (const e of errors) {
     const message = e.message ?? '';
     const num = e.errorNum ?? Number(/^ORA-(\d{5})/.exec(message)?.[1]);
-    if (num === 1 && message.includes('PK_PROGRESS_EVENTS')) {
+    if (num === 1 && isUniqueViolationMessage(message, 'PK_PROGRESS_EVENTS')) {
       if (e.offset === undefined) throw new Error('falha ao gravar evento (offset ausente)');
       out.push(e.offset);
     } else {
@@ -205,12 +205,28 @@ function createTx(conn: Connection): ProgressTx {
     },
 
     async findGuestClaim(guestId) {
-      const r = await conn.execute<{ USER_ID: string }>(
-        `SELECT RAWTOHEX(USER_ID) AS USER_ID FROM GUEST_CLAIMS WHERE GUEST_ID = :guestId`,
+      const r = await conn.execute<{ USER_ID: string; CLAIMED_AT: Date }>(
+        `SELECT RAWTOHEX(USER_ID) AS USER_ID, CLAIMED_AT FROM GUEST_CLAIMS WHERE GUEST_ID = :guestId`,
         { guestId: uuidToBuffer(guestId) },
       );
       const row = r.rows?.[0];
-      return row ? hexToUuid(row.USER_ID) : null;
+      return row ? { userId: hexToUuid(row.USER_ID), claimedAt: row.CLAIMED_AT } : null;
+    },
+
+    async countGuestClaims(userId) {
+      const r = await conn.execute<{ N: number }>(
+        `SELECT COUNT(1) AS N FROM GUEST_CLAIMS WHERE USER_ID = :userId`,
+        { userId: uuidToBuffer(userId) },
+      );
+      return r.rows?.[0]?.N ?? 0;
+    },
+
+    async countEventsReceivedSince(userId, since) {
+      const r = await conn.execute<{ N: number }>(
+        `SELECT COUNT(1) AS N FROM PROGRESS_EVENTS WHERE USER_ID = :userId AND RECEIVED_AT >= :since`,
+        { userId: uuidToBuffer(userId), since: ts(since) },
+      );
+      return r.rows?.[0]?.N ?? 0;
     },
 
     async insertGuestClaim(guestId, userId, now) {
@@ -304,24 +320,46 @@ function createTx(conn: Connection): ProgressTx {
       return (r.rows ?? []).map(toLessonEvent);
     },
 
-    async lessonEventsForLessons(userId, lessonIds) {
+    async lessonProgress(userId, lessonIds) {
       if (lessonIds.length === 0) return [];
       const { sql, binds } = inList('k', lessonIds);
-      const r = await conn.execute<EventDbRow>(
-        `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
-          WHERE USER_ID = :userId AND EVENT_TYPE = 'lesson.completed' AND SUBJECT_KEY IN (${sql})`,
+      const r = await conn.execute<{
+        LESSON_ID: string;
+        COMPLETIONS: number;
+        BEST_SCORE: number | null;
+        FIRST_COMPLETED_AT: Date | null;
+        LAST_COMPLETED_AT: Date | null;
+      }>(
+        `SELECT LESSON_ID, COMPLETIONS, BEST_SCORE, FIRST_COMPLETED_AT, LAST_COMPLETED_AT
+           FROM LESSON_PROGRESS WHERE USER_ID = :userId AND LESSON_ID IN (${sql})`,
         { userId: uuidToBuffer(userId), ...binds } as never,
       );
-      return (r.rows ?? []).map(toLessonEvent);
+      return (r.rows ?? []).map((row): LessonProgressRow => ({
+        lessonId: row.LESSON_ID,
+        completions: row.COMPLETIONS,
+        bestScore: row.BEST_SCORE,
+        firstCompletedAt: row.FIRST_COMPLETED_AT,
+        lastCompletedAt: row.LAST_COMPLETED_AT,
+      }));
     },
 
-    async goalEvents(userId): Promise<StoredGoalEvent[]> {
-      const r = await conn.execute<EventDbRow>(
-        `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
-          WHERE USER_ID = :userId AND SUBJECT_KEY = 'daily_goal' AND EVENT_TYPE = 'daily_goal.set'`,
-        { userId: uuidToBuffer(userId) },
+    async goalEvents(userId, fromDate): Promise<StoredGoalEvent[]> {
+      const base = `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
+          WHERE USER_ID = :userId AND SUBJECT_KEY = 'daily_goal' AND EVENT_TYPE = 'daily_goal.set'`;
+      const binds = { userId: uuidToBuffer(userId), fromDate };
+      // Ordem canonica ao contrario: (EFFECTIVE_TS, DEVICE_ID, CLIENT_SEQ, SERVER_SEQ). DEVICE_ID em RAW
+      // ordena igual ao UUID em texto minusculo.
+      const window = await conn.execute<EventDbRow>(
+        `${base} AND LOCAL_DATE >= TO_DATE(:fromDate, ${DATE_FMT})`,
+        binds,
       );
-      return (r.rows ?? []).map((row) => ({
+      const before = await conn.execute<EventDbRow>(
+        `${base} AND LOCAL_DATE < TO_DATE(:fromDate, ${DATE_FMT})
+          ORDER BY EFFECTIVE_TS DESC, DEVICE_ID DESC, CLIENT_SEQ DESC, SERVER_SEQ DESC
+          FETCH FIRST 1 ROWS ONLY`,
+        binds,
+      );
+      return [...(before.rows ?? []), ...(window.rows ?? [])].map((row) => ({
         effectiveTs: row.EFFECTIVE_TS.toISOString(),
         deviceId: hexToUuid(row.DEVICE_ID),
         clientSeq: row.CLIENT_SEQ,

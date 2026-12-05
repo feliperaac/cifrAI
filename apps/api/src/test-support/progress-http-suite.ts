@@ -26,6 +26,8 @@ const LOOSE: ProgressConfig = {
   guestClaimMaxAgeDays: 30,
   syncPerUserPerMin: 1000,
   syncPerIpPerMin: 1000,
+  dailyEventQuota: 500,
+  maxGuestClaimsPerUser: 3,
 };
 
 interface User {
@@ -161,7 +163,7 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
       expect(body.retiredLessons).toEqual([{ id: 'u01.l03', xp: 10, exerciseCount: 3 }]);
       expect(JSON.stringify(body)).not.toMatch(/exercises|correctOptionId/);
       const etag = String(res.headers.etag);
-      expect(etag).toContain(body.contentVersion);
+      expect(etag).toMatch(/^"[0-9a-f]{32}"$/);
       expect(res.headers['cache-control']).toBe('public, max-age=300');
       const again = await h.app.inject({
         method: 'GET',
@@ -169,6 +171,18 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
         headers: { 'if-none-match': etag },
       });
       expect(again.statusCode).toBe(304);
+      const weak = await h.app.inject({
+        method: 'GET',
+        url: '/v1/curriculum',
+        headers: { 'if-none-match': `"outro", W/${etag}` },
+      });
+      expect(weak.statusCode).toBe(304);
+      const stale = await h.app.inject({
+        method: 'GET',
+        url: '/v1/curriculum',
+        headers: { 'if-none-match': '"antigo"' },
+      });
+      expect(stale.statusCode).toBe(200);
     });
 
     it('licao concluida: XP do catalogo, streak 1, meta e historico; resposta bate com /progress', async () => {
@@ -256,10 +270,13 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
       expect(conflict.results[0]).toMatchObject({ status: 'rejected', code: 'EVENT_ID_CONFLICT' });
 
       const stolen = (await sync(b, [{ ...e, deviceId: b.deviceId }])).json();
-      expect(stolen.results[0]).toMatchObject({
+      // Id de outra conta e conflito de hash sao indistinguiveis para o cliente (F1-22).
+      expect(stolen.results[0]).toEqual({
+        eventId: e.eventId,
         status: 'rejected',
-        code: 'EVENT_OWNED_BY_OTHER',
+        code: 'EVENT_ID_CONFLICT',
       });
+      expect(stolen.results[0]).toEqual({ ...conflict.results[0], eventId: e.eventId });
       expect(stolen.state.xpTotal).toBe(0);
 
       const fresh = lessonEvent(a, { lessonId: 'u01.l02' });
@@ -284,8 +301,8 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
       const events = [
         { ...lessonEvent(u), payload: { lessonId: 'nao-e-id' } },
         lessonEvent(u, { lessonId: 'u09.l09' }),
-        { ...lessonEvent(u), type: 'review.graded' },
         { ...lessonEvent(u), type: 'tipo.inventado' },
+        { ...lessonEvent(u), type: 'review.graded' },
         { ...lessonEvent(u), schemaVersion: 9 },
         lessonEvent(u, { deviceId: randomUUID() }),
         ok,
@@ -297,7 +314,7 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
           'INVALID_PAYLOAD',
           'UNKNOWN_CONTENT_REF',
           'UNSUPPORTED_EVENT_TYPE',
-          'UNSUPPORTED_EVENT_TYPE',
+          'INVALID_PAYLOAD',
           'UNSUPPORTED_SCHEMA_VERSION',
           'DEVICE_MISMATCH',
           'accepted',
@@ -593,6 +610,230 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
       expect(logs).not.toContain('u01.l01');
       expect(logs).not.toContain(u.email);
       expect(logs).not.toContain(u.bearer.authorization.slice(7));
+    });
+
+    const answered = (u: User, over: Record<string, unknown> = {}) => ({
+      eventId: randomUUID(),
+      type: 'exercise.answered',
+      schemaVersion: 1,
+      payload: { exerciseId: 'u01.l01.e02', correct: true, responseMs: 4200 },
+      contentVersion: 'dev',
+      deviceId: u.deviceId,
+      clientSeq: 1,
+      clientTs: new Date().toISOString(),
+      clientTz: RIO,
+      ...over,
+    });
+
+    it('exercise.answered, review.graded e practice.self_reported: aceitos como fato, sem XP, streak, meta nem licao', async () => {
+      const { h, register, lessonEvent, sync, progress, today } = await create();
+      const u = await register();
+      const base = { deviceId: u.deviceId, contentVersion: 'dev', clientTz: RIO };
+      const events = [
+        answered(u),
+        {
+          ...base,
+          eventId: randomUUID(),
+          type: 'review.graded',
+          schemaVersion: 1,
+          clientSeq: 2,
+          clientTs: new Date().toISOString(),
+          payload: { cardId: 'em', grade: 4 },
+        },
+        {
+          ...base,
+          eventId: randomUUID(),
+          type: 'practice.self_reported',
+          schemaVersion: 1,
+          clientSeq: 3,
+          clientTs: new Date().toISOString(),
+          payload: { durationSeconds: 1800 },
+        },
+      ];
+      const res = (await sync(u, events)).json();
+      expect(res.results.map((r: { status: string }) => r.status)).toEqual([
+        'accepted',
+        'accepted',
+        'accepted',
+      ]);
+      expect(res.state).toMatchObject({
+        xpTotal: 0,
+        todayXp: 0,
+        dailyGoalXp: 20,
+        streak: { current: 0, best: 0, lastDate: null },
+      });
+      const full = (await progress(u)).json();
+      expect(full.history).toEqual([]);
+      expect(full.lessons).toEqual([]);
+      expect(await h.eventCount(u.id)).toBe(3);
+
+      // reenviar e idempotente e um lesson.completed depois continua dando XP e streak normalmente
+      const again = (await sync(u, events)).json();
+      expect(again.results.map((r: { status: string }) => r.status)).toEqual([
+        'duplicate',
+        'duplicate',
+        'duplicate',
+      ]);
+      expect(again.state).toEqual(res.state);
+      const lesson = (await sync(u, [lessonEvent(u)])).json();
+      expect(lesson.state).toMatchObject({
+        xpTotal: 20,
+        streak: { current: 1, best: 1, lastDate: today() },
+      });
+    });
+
+    it('novos tipos: campos extras, valores fora da faixa e licao desconhecida sao rejeitados', async () => {
+      const { register, sync } = await create();
+      const u = await register();
+      const mk = (type: string, payload: unknown, extra: Record<string, unknown> = {}) => ({
+        eventId: randomUUID(),
+        type,
+        schemaVersion: 1,
+        payload,
+        contentVersion: 'dev',
+        deviceId: u.deviceId,
+        clientSeq: 1,
+        clientTs: new Date().toISOString(),
+        clientTz: RIO,
+        ...extra,
+      });
+      const res = (
+        await sync(u, [
+          answered(u, {
+            payload: { exerciseId: 'u01.l01.e02', correct: true, responseMs: 1, xp: 50 },
+          }),
+          answered(u, { payload: { exerciseId: 'u01.l01', correct: true, responseMs: 1 } }),
+          answered(u, { payload: { exerciseId: 'u09.l09.e01', correct: true, responseMs: 1 } }),
+          mk('review.graded', { cardId: 'em', grade: 6 }),
+          mk('review.graded', { cardId: 'Em Maior', grade: 3 }),
+          mk('practice.self_reported', { durationSeconds: 0 }),
+          mk('practice.self_reported', { durationSeconds: 20_000 }),
+          mk('practice.self_reported', { durationSeconds: 60, xp: 9999 }),
+          mk('review.graded', { cardId: 'em', grade: 3 }, { schemaVersion: 2 }),
+        ])
+      ).json();
+      expect(res.results.map((r: { code: string }) => r.code)).toEqual([
+        'INVALID_PAYLOAD',
+        'INVALID_PAYLOAD',
+        'UNKNOWN_CONTENT_REF',
+        'INVALID_PAYLOAD',
+        'INVALID_PAYLOAD',
+        'INVALID_PAYLOAD',
+        'INVALID_PAYLOAD',
+        'INVALID_PAYLOAD',
+        'UNSUPPORTED_SCHEMA_VERSION',
+      ]);
+      expect(res.state.xpTotal).toBe(0);
+    });
+
+    it('cota diaria: so eventos novos consomem; estourou, rejeita por evento; o dia UTC seguinte renova', async () => {
+      const { h, register, lessonEvent, sync, advanceDays } = await create({
+        ...LOOSE,
+        dailyEventQuota: 5,
+      });
+      const u = await register();
+      const first = [1, 2, 3, 4].map(() => lessonEvent(u, { lessonId: 'u01.l04' }));
+      expect(
+        (await sync(u, first)).json().results.map((r: { status: string }) => r.status),
+      ).toEqual(['accepted', 'accepted', 'accepted', 'accepted']);
+
+      const second = [1, 2, 3].map(() => lessonEvent(u, { lessonId: 'u01.l04' }));
+      // duplicados dos 4 primeiros nao consomem; dos 3 novos so cabe 1
+      const res = (await sync(u, [...first, ...second])).json();
+      expect(res.results.map((r: { status: string; code?: string }) => r.code ?? r.status)).toEqual(
+        [
+          'duplicate',
+          'duplicate',
+          'duplicate',
+          'duplicate',
+          'accepted',
+          'DAILY_QUOTA_EXCEEDED',
+          'DAILY_QUOTA_EXCEEDED',
+        ],
+      );
+      expect(res.results[5].status).toBe('rejected');
+      expect(await h.eventCount(u.id)).toBe(5);
+      const xp = res.state.xpTotal;
+
+      // outro usuario nao e afetado
+      const other = await register();
+      expect((await sync(other, [lessonEvent(other)])).json().results[0].status).toBe('accepted');
+
+      // rejeitado nao ficou gravado: no dia seguinte o mesmo evento e aceito
+      advanceDays(1);
+      const retry = (await sync(u, [second[1]!, second[2]!])).json();
+      expect(retry.results.map((r: { status: string }) => r.status)).toEqual([
+        'accepted',
+        'accepted',
+      ]);
+      expect(retry.state.xpTotal).toBeGreaterThan(xp);
+    });
+
+    it('teto de claims por usuario: o terceiro guestId novo e rejeitado, o claim existente segue retomavel', async () => {
+      const { h, register, lessonEvent, sync } = await create({
+        ...LOOSE,
+        maxGuestClaimsPerUser: 2,
+      });
+      const u = await register();
+      const [g1, g2, g3] = [randomUUID(), randomUUID(), randomUUID()];
+      const e1 = lessonEvent(u);
+      expect((await sync(u, [e1], { guestId: g1 })).json().results[0].status).toBe('accepted');
+      expect((await sync(u, [lessonEvent(u)], { guestId: g2 })).json().results[0].status).toBe(
+        'accepted',
+      );
+      const blocked = (await sync(u, [lessonEvent(u)], { guestId: g3 })).json();
+      expect(blocked.results[0]).toMatchObject({ status: 'rejected', code: 'GUEST_CLAIM_LIMIT' });
+      expect(await h.eventCount(u.id)).toBe(2);
+      // retomada de claim ja existente continua idempotente e ainda aceita eventos novos
+      expect((await sync(u, [e1], { guestId: g1 })).json().results[0].status).toBe('duplicate');
+      expect((await sync(u, [lessonEvent(u)], { guestId: g1 })).json().results[0].status).toBe(
+        'accepted',
+      );
+      // sem claim, o teto nao se aplica
+      expect((await sync(u, [lessonEvent(u)])).json().results[0].status).toBe('accepted');
+    });
+
+    it('claim antigo nao relaxa os pisos de tempo: so claim novo ou recente aceita fatos de ate 30 dias', async () => {
+      const { register, lessonEvent, sync, progress, advanceDays, now } = await create();
+      const u = await register();
+      const guestId = randomUUID();
+      const t0 = now().getTime();
+      const day = (ms: number) => localDateOf(new Date(ms).toISOString(), RIO);
+      const dates = async () =>
+        (await progress(u, '&days=90')).json().history.map((d: { date: string }) => d.date);
+      const claim = async (clientMs: number) => {
+        const deviceId = randomUUID(); // aparelho novo: sem piso proprio, so o do claim ou o da conta
+        const event = lessonEvent(u, { at: new Date(clientMs), deviceId });
+        return (await sync(u, [event], { guestId, deviceId })).json().results[0].status;
+      };
+
+      expect(await claim(t0 - 20 * DAY)).toBe('accepted');
+      expect(await dates()).toEqual([day(t0 - 20 * DAY)]);
+
+      // 10 dias depois o claim segue recente: outro aparelho ainda leva um fato de 20 dias atras
+      advanceDays(10);
+      expect(await claim(now().getTime() - 20 * DAY)).toBe('accepted');
+      expect(await dates()).toContain(day(t0 - 10 * DAY));
+
+      // 31 dias depois do claim: o evento ainda e aceito, mas sob o piso normal de conta (7 dias)
+      advanceDays(21);
+      const tooOld = now().getTime() - 20 * DAY;
+      expect(await claim(tooOld)).toBe('accepted');
+      const all = await dates();
+      expect(all).toContain(day(now().getTime() - 7 * DAY));
+      expect(all).not.toContain(day(tooOld));
+    });
+
+    it('o log do servidor distingue id de outra conta; o cliente nao', async () => {
+      const { h, register, lessonEvent, sync } = await create();
+      const a = await register();
+      const b = await register();
+      const e = lessonEvent(a);
+      await sync(a, [e]);
+      const stolen = await sync(b, [{ ...e, deviceId: b.deviceId }]);
+      expect(JSON.stringify(stolen.json())).not.toMatch(/OTHER|other|outro/);
+      expect(h.logs()).toMatch(/"eventIdOwnedByOther":1/);
+      expect(h.logs()).not.toContain(e.eventId);
     });
 
     it('ProgressQuery invalida: dias fora de 1..90 e fuso desconhecido viram 400', async () => {

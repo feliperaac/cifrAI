@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { AuthUser, SyncRequest } from '@cifrai/shared';
+import {
+  currentGoal,
+  deriveDay,
+  deriveLessonProgress,
+  goalForDay,
+  isPlausibleDuration,
+  type AuthUser,
+  type SyncRequest,
+} from '@cifrai/shared';
 import { describe, expect, it } from 'vitest';
 import { createMemoryProgressStore } from '../test-support/memory-progress-store.js';
 import { testCatalog } from '../test-support/test-catalog.js';
@@ -216,9 +224,312 @@ describe('ProgressService: bordas', () => {
     const res = await service.sync(a, request(d, [e]));
     expect(res.response.results[0]).toMatchObject({
       status: 'rejected',
-      code: 'EVENT_OWNED_BY_OTHER',
+      code: 'EVENT_ID_CONFLICT',
     });
     expect(res.response.state.xpTotal).toBe(0);
     expect(memory.eventsOf(a.id)).toHaveLength(0);
+  });
+});
+
+function goalEvent(deviceId: string, goalXp: number, at: Date) {
+  seq += 1;
+  return {
+    eventId: randomUUID(),
+    type: 'daily_goal.set',
+    schemaVersion: 1,
+    payload: { goalXp },
+    contentVersion: 'dev',
+    deviceId,
+    clientSeq: seq,
+    clientTs: at.toISOString(),
+    clientTz: 'America/Rio_Branco',
+  };
+}
+
+/** Recalcula tudo relendo o log INTEIRO (o caminho antigo): referencia para provar que as leituras por janela nao mudam o resultado. */
+function recomputeFromFullLog(
+  memory: ReturnType<typeof createMemoryProgressStore>,
+  userId: string,
+) {
+  const catalog = testCatalog();
+  const events = memory.eventsOf(userId);
+  const base = (e: (typeof events)[number]) => ({
+    effectiveTs: e.effectiveTs.toISOString(),
+    deviceId: e.deviceId,
+    clientSeq: e.clientSeq,
+    serverSeq: memory.data().events.get(e.id)!.serverSeq,
+  });
+  const lessonRows = events
+    .filter((e) => e.type === 'lesson.completed')
+    .map((e) => {
+      const p = JSON.parse(e.payloadJson) as {
+        lessonId: string;
+        exercisesTotal: number;
+        exercisesCorrect: number;
+        durationSeconds: number;
+      };
+      return { e, p, ...base(e) };
+    });
+  const goals = events
+    .filter((e) => e.type === 'daily_goal.set')
+    .map((e) => ({
+      ...base(e),
+      localDate: e.localDate,
+      goalXp: (JSON.parse(e.payloadJson) as { goalXp: number }).goalXp,
+    }));
+  const dates = [...new Set(lessonRows.map((r) => r.e.localDate))].sort();
+  const activity = dates.map((date) => {
+    const day = deriveDay(
+      lessonRows
+        .filter((r) => r.e.localDate === date)
+        .map((r) => ({
+          ...base(r.e),
+          eventId: r.e.id,
+          lessonId: r.p.lessonId,
+          late: r.e.late,
+          durationSeconds: r.p.durationSeconds,
+        })),
+      (id) => catalog.lessonById(id),
+      goalForDay(goals, date),
+    );
+    return [date, day.xp, day.goalXp, day.goalMet, day.countsForStreak, day.lessonsCompleted];
+  });
+  const lessons = [...new Set(lessonRows.map((r) => r.p.lessonId))].sort().map((lessonId) => {
+    const lesson = catalog.lessonById(lessonId)!;
+    const facts = lessonRows
+      .filter(
+        (r) =>
+          r.p.lessonId === lessonId &&
+          isPlausibleDuration(r.p.durationSeconds, lesson.exerciseCount, 3),
+      )
+      .map((r) => ({ ...r.p, effectiveTs: r.effectiveTs }));
+    const d = deriveLessonProgress(facts);
+    return [lessonId, d?.completions, d?.bestScore, d?.firstCompletedAt, d?.lastCompletedAt];
+  });
+  return { activity, lessons, goal: goals.length > 0 ? currentGoal(goals) : null };
+}
+
+function storedProjection(memory: ReturnType<typeof createMemoryProgressStore>, userId: string) {
+  const d = memory.data();
+  return {
+    activity: [...d.activity]
+      .filter(([k]) => k.startsWith(userId))
+      .map(([, r]) => [r.date, r.xp, r.goalXp, r.goalMet, r.countsForStreak, r.lessonsCompleted])
+      .sort(),
+    lessons: [...d.lessons]
+      .filter(([k]) => k.startsWith(userId))
+      .map(([, r]) => [
+        r.lessonId,
+        r.completions,
+        r.bestScore,
+        r.firstCompletedAt?.toISOString(),
+        r.lastCompletedAt?.toISOString(),
+      ])
+      .sort(),
+    goal: d.states.get(userId)!.dailyGoalXp,
+  };
+}
+
+describe('ProgressService: leituras por janela e progresso incremental nao mudam o resultado (F1-22)', () => {
+  it('permutacoes e lotes de licoes E metas dao a mesma projecao e ela bate com a releitura do log inteiro', async () => {
+    const devices = [randomUUID(), randomUUID()];
+    const lessons = ['u01.l01', 'u01.l02', 'u01.l04', 'u01.l03'];
+    const rnd = lcg(11);
+    const events = Array.from({ length: 30 }, (_, i) => {
+      const device = devices[i % 2]!;
+      const at = new Date(NOW.getTime() - Math.floor(rnd() * 6 * 24) * HOUR - i * 60_000);
+      return i % 5 === 4
+        ? goalEvent(device, [10, 20, 30, 50][Math.floor(rnd() * 4)]!, at)
+        : lessonEvent(device, lessons[Math.floor(rnd() * lessons.length)]!, at);
+    });
+    const byDevice = (d: string) => events.filter((e) => e.deviceId === d);
+
+    async function run(plan: (d: string) => object[][], order: string[]) {
+      const u = user();
+      const { memory, service, request } = setup();
+      for (const d of order) for (const chunk of plan(d)) await service.sync(u, request(d, chunk));
+      return { memory, id: u.id };
+    }
+    const asc = (list: typeof events) =>
+      [...list].sort((a, b) => (a.clientTs < b.clientTs ? -1 : 1));
+
+    const base = await run((d) => [asc(byDevice(d))], devices);
+    const baseline = storedProjection(base.memory, base.id);
+    expect(baseline.activity.length).toBeGreaterThan(2);
+    expect(baseline).toEqual({
+      ...recomputeFromFullLog(base.memory, base.id),
+      goal: baseline.goal,
+    });
+    expect(baseline.goal).toBe(recomputeFromFullLog(base.memory, base.id).goal);
+
+    for (const [plan, order] of [
+      [(d: string) => [shuffle(byDevice(d), lcg(5))], devices],
+      [(d: string) => [shuffle(byDevice(d), lcg(6))], [...devices].reverse()],
+      [
+        (d: string) => {
+          // fatias em ordem cronologica (o piso por aparelho impede voltar atras entre lotes)
+          const l = asc(byDevice(d));
+          return [shuffle(l.slice(0, 4), lcg(8)), l.slice(4, 5), shuffle(l.slice(5), lcg(3))];
+        },
+        devices,
+      ],
+    ] as const) {
+      const variant = await run(plan, [...order]);
+      const got = storedProjection(variant.memory, variant.id);
+      expect(got).toEqual(baseline);
+      expect(got).toEqual({
+        ...recomputeFromFullLog(variant.memory, variant.id),
+        goal: got.goal,
+      });
+    }
+  });
+
+  it('meta anterior a janela do lote vale como linha de base (ultima meta antes do dia afetado)', async () => {
+    const { memory, service, request } = setup();
+    const u = user();
+    const d1 = randomUUID();
+    const d2 = randomUUID();
+    const ago = (days: number) => new Date(NOW.getTime() - days * 24 * HOUR);
+    await service.sync(u, request(d1, [goalEvent(d1, 50, ago(4)), goalEvent(d1, 10, ago(3))]));
+    // o lote so afeta o dia -1: as metas dos dias -4 e -3 ficam fora da janela e entram como linha de base
+    await service.sync(u, request(d1, [lessonEvent(d1, 'u01.l01', ago(1))]));
+    const day = (n: number) =>
+      [...memory.data().activity.values()].find(
+        (r) => r.date === ago(n).toISOString().slice(0, 10),
+      )!;
+    expect(day(1).goalXp).toBe(10);
+    // meta fora de ordem chega depois por outro aparelho e passa a valer a partir do seu dia
+    await service.sync(u, request(d2, [goalEvent(d2, 30, ago(2))]));
+    expect(day(1).goalXp).toBe(30);
+    expect(memory.data().states.get(u.id)!.dailyGoalXp).toBe(30);
+    expect(storedProjection(memory, u.id)).toEqual({
+      ...recomputeFromFullLog(memory, u.id),
+      goal: 30,
+    });
+  });
+
+  it('o custo das leituras do sync nao cresce com o historico', async () => {
+    const DAY = 24 * HOUR;
+    const measure = async (historyDays: number) => {
+      const memory = createMemoryProgressStore();
+      let now = new Date(NOW.getTime() - historyDays * DAY);
+      const service = new ProgressService({
+        store: memory.store,
+        catalog: testCatalog(),
+        now: () => now,
+      });
+      const u = user();
+      const d = randomUUID();
+      for (let day = 0; day < historyDays; day++) {
+        await service.sync(u, {
+          deviceId: d,
+          sentAt: now.toISOString(),
+          events: [
+            lessonEvent(d, 'u01.l01', now),
+            goalEvent(d, day % 2 === 0 ? 10 : 30, now),
+          ] as SyncRequest['events'],
+        });
+        now = new Date(now.getTime() + DAY);
+      }
+      memory.reads.lessonEventsForDays = 0;
+      memory.reads.goalEvents = 0;
+      await service.sync(u, {
+        deviceId: d,
+        sentAt: now.toISOString(),
+        events: [lessonEvent(d, 'u01.l02', now)] as SyncRequest['events'],
+      });
+      return { ...memory.reads };
+    };
+    const shallow = await measure(3);
+    const deep = await measure(60);
+    expect(deep).toEqual(shallow);
+    // um dia afetado: so os eventos de hoje e a ultima meta anterior
+    expect(deep.lessonEventsForDays).toBe(1);
+    expect(deep.goalEvents).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('ProgressService: novos tipos e limites (F1-22)', () => {
+  it('exercise.answered, review.graded e practice.self_reported ficam no log e nao tocam em XP, streak, meta nem licoes', async () => {
+    const { memory, service, request } = setup();
+    const u = user();
+    const d = randomUUID();
+    const mk = (type: string, payload: object) => ({
+      eventId: randomUUID(),
+      type,
+      schemaVersion: 1,
+      payload,
+      contentVersion: 'dev',
+      deviceId: d,
+      clientSeq: (seq += 1),
+      clientTs: NOW.toISOString(),
+      clientTz: 'America/Rio_Branco',
+    });
+    const res = await service.sync(
+      u,
+      request(d, [
+        mk('exercise.answered', { exerciseId: 'u01.l02.e03', correct: false, responseMs: 900 }),
+        mk('review.graded', { cardId: 'g7', grade: 0 }),
+        mk('practice.self_reported', { durationSeconds: 3600 }),
+      ]),
+    );
+    expect(res.response.results.map((r) => r.status)).toEqual(['accepted', 'accepted', 'accepted']);
+    expect(res.response.state).toMatchObject({
+      xpTotal: 0,
+      todayXp: 0,
+      streak: { current: 0, best: 0, lastDate: null },
+    });
+    expect(memory.data().activity.size).toBe(0);
+    expect(memory.data().lessons.size).toBe(0);
+    expect(
+      memory
+        .eventsOf(u.id)
+        .map((e) => e.subjectKey)
+        .sort(),
+    ).toEqual(['g7', 'practice', 'u01.l02']);
+  });
+
+  it('EVENT_ID_CONFLICT e o mesmo para id de outro usuario; so as estatisticas do servidor distinguem', async () => {
+    const { service, request } = setup();
+    const a = user();
+    const b = user();
+    const d = randomUUID();
+    const e = lessonEvent(d, 'u01.l01', NOW);
+    await service.sync(a, request(d, [e]));
+    const changed = await service.sync(
+      a,
+      request(d, [{ ...e, payload: { ...e.payload, durationSeconds: 7 } }]),
+    );
+    const stolen = await service.sync(b, request(d, [e]));
+    expect(stolen.response.results[0]).toEqual(changed.response.results[0]);
+    expect(stolen.stats.eventIdOwnedByOther).toBe(1);
+    expect(changed.stats.eventIdOwnedByOther).toBe(0);
+    expect(JSON.stringify(stolen.stats)).not.toContain(e.eventId);
+  });
+
+  it('cota diaria por dia UTC (RECEIVED_AT): conta so o que foi gravado hoje', async () => {
+    const memory = createMemoryProgressStore();
+    let now = new Date('2026-11-15T23:00:00.000Z');
+    const service = new ProgressService({
+      store: memory.store,
+      catalog: testCatalog(),
+      limits: { dailyEventQuota: 3 },
+      now: () => now,
+    });
+    const u = user();
+    const d = randomUUID();
+    const send = (n: number) =>
+      service.sync(u, {
+        deviceId: d,
+        sentAt: now.toISOString(),
+        events: Array.from({ length: n }, () =>
+          lessonEvent(d, 'u01.l04', now),
+        ) as SyncRequest['events'],
+      });
+    expect((await send(2)).stats.accepted).toBe(2);
+    const over = await send(3);
+    expect([over.stats.accepted, over.stats.codes.DAILY_QUOTA_EXCEEDED]).toEqual([1, 2]);
+    now = new Date('2026-11-16T00:00:01.000Z'); // virou o dia UTC
+    expect((await send(3)).stats.accepted).toBe(3);
   });
 });

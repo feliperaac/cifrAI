@@ -1,3 +1,4 @@
+import { compareCanonical } from '@cifrai/shared';
 import type {
   DailyActivityRow,
   DeviceRow,
@@ -21,7 +22,7 @@ interface Data {
   states: Map<string, ProgressStateRow>;
   events: Map<string, MemEvent>;
   devices: Map<string, DeviceRow>;
-  claims: Map<string, { userId: string; count: number }>;
+  claims: Map<string, { userId: string; count: number; claimedAt: Date }>;
   activity: Map<string, DailyActivityRow>;
   lessons: Map<string, LessonProgressRow>;
   cards: ReviewCardRow[];
@@ -52,6 +53,8 @@ export function createMemoryProgressStore() {
     seq: 0,
   };
   let chain: Promise<unknown> = Promise.resolve();
+  /** Linhas de log devolvidas pelas leituras do sync: prova que o custo nao cresce com o historico. */
+  const reads = { lessonEventsForDays: 0, goalEvents: 0 };
 
   const toLesson = (e: MemEvent): StoredLessonEvent => {
     const p = JSON.parse(e.payloadJson) as {
@@ -104,11 +107,20 @@ export function createMemoryProgressStore() {
       return d.devices.get(`${userId}|${deviceId}`) ?? null;
     },
     async findGuestClaim(guestId) {
-      return d.claims.get(guestId)?.userId ?? null;
+      const c = d.claims.get(guestId);
+      return c ? { userId: c.userId, claimedAt: c.claimedAt } : null;
     },
-    async insertGuestClaim(guestId, userId) {
+    async countGuestClaims(userId) {
+      return [...d.claims.values()].filter((c) => c.userId === userId).length;
+    },
+    async countEventsReceivedSince(userId, since) {
+      return [...d.events.values()].filter(
+        (e) => e.userId === userId && e.receivedAt.getTime() >= since.getTime(),
+      ).length;
+    },
+    async insertGuestClaim(guestId, userId, now) {
       if (d.claims.has(guestId)) return false;
-      d.claims.set(guestId, { userId, count: 0 });
+      d.claims.set(guestId, { userId, count: 0, claimedAt: now });
       return true;
     },
     async addGuestClaimCount(guestId, count) {
@@ -125,25 +137,20 @@ export function createMemoryProgressStore() {
       return { duplicateIndexes };
     },
     async lessonEventsForDays(userId, dates) {
-      return [...d.events.values()]
-        .filter(
-          (e) =>
-            e.userId === userId && e.type === 'lesson.completed' && dates.includes(e.localDate),
-        )
-        .map(toLesson);
+      const found = [...d.events.values()].filter(
+        (e) => e.userId === userId && e.type === 'lesson.completed' && dates.includes(e.localDate),
+      );
+      reads.lessonEventsForDays += found.length;
+      return found.map(toLesson);
     },
-    async lessonEventsForLessons(userId, lessonIds) {
-      return [...d.events.values()]
-        .filter(
-          (e) =>
-            e.userId === userId &&
-            e.type === 'lesson.completed' &&
-            lessonIds.includes(e.subjectKey),
-        )
-        .map(toLesson);
+    async lessonProgress(userId, lessonIds) {
+      return lessonIds.flatMap((id) => {
+        const r = d.lessons.get(`${userId}|${id}`);
+        return r ? [{ ...r }] : [];
+      });
     },
-    async goalEvents(userId): Promise<StoredGoalEvent[]> {
-      return [...d.events.values()]
+    async goalEvents(userId, fromDate): Promise<StoredGoalEvent[]> {
+      const all = [...d.events.values()]
         .filter((e) => e.userId === userId && e.type === 'daily_goal.set')
         .map((e) => ({
           effectiveTs: e.effectiveTs.toISOString(),
@@ -153,6 +160,11 @@ export function createMemoryProgressStore() {
           localDate: e.localDate,
           goalXp: (JSON.parse(e.payloadJson) as { goalXp: number }).goalXp,
         }));
+      const inWindow = all.filter((e) => e.localDate >= fromDate);
+      const before = all.filter((e) => e.localDate < fromDate).sort(compareCanonical);
+      const baseline = before.length > 0 ? [before[before.length - 1]!] : [];
+      reads.goalEvents += inWindow.length + baseline.length;
+      return [...baseline, ...inWindow];
     },
     async dailyActivity(userId, dates) {
       return dates.flatMap((date) => {
@@ -216,6 +228,7 @@ export function createMemoryProgressStore() {
   return {
     store,
     data: () => data,
+    reads,
     /** Eventos de um usuario, para asserts. */
     eventsOf: (userId: string) => [...data.events.values()].filter((e) => e.userId === userId),
   };

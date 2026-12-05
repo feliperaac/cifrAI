@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AnyProgressEventSchema,
+  EVENT_SCHEMA_BY_TYPE,
+  EVENT_TYPES,
+  SUPPORTED_EVENT_VERSIONS,
+  eventSubjectKey,
+  lessonIdOfExercise,
   LessonCompletedEventSchema,
   ProgressEventSchema,
   isValidTimeZone,
@@ -59,5 +65,67 @@ describe('fuso e data local', () => {
   it('usa o fuso do evento: 02:00 UTC ainda é o dia anterior em Rio Branco (UTC-5)', () => {
     expect(localDateOf('2026-11-16T02:00:00.000Z', 'America/Rio_Branco')).toBe('2026-11-15');
     expect(localDateOf('2026-11-16T02:00:00.000Z', 'UTC')).toBe('2026-11-16');
+  });
+});
+
+describe('payloads de exercise.answered, review.graded e practice.self_reported (ADR-0002)', () => {
+  const envelope = { ...valid, schemaVersion: 1 };
+  const make = (type: string, payload: unknown) => ({ ...envelope, type, payload });
+
+  it('todo tipo do ADR tem schema e versao 1 suportada', () => {
+    for (const type of EVENT_TYPES) {
+      expect(type in EVENT_SCHEMA_BY_TYPE).toBe(true);
+      expect(SUPPORTED_EVENT_VERSIONS[type]).toEqual([1]);
+    }
+  });
+
+  it.each([
+    [
+      'exercise.answered',
+      { exerciseId: 'u02.l03.e01', correct: true, responseMs: 5000 },
+      'u02.l03',
+    ],
+    ['review.graded', { cardId: 'em', grade: 5 }, 'em'],
+    ['review.graded', { cardId: 'f-barre', grade: 0 }, 'f-barre'],
+    ['practice.self_reported', { durationSeconds: 600 }, 'practice'],
+  ])('aceita %s valido e deriva a chave de assunto', (type, payload, subject) => {
+    const parsed = AnyProgressEventSchema.parse(make(type, payload));
+    expect(eventSubjectKey(parsed)).toBe(subject);
+  });
+
+  it.each([
+    ['exercise.answered', { exerciseId: 'u02.l03', correct: true, responseMs: 1 }],
+    ['exercise.answered', { exerciseId: 'u02.l03.e01', correct: 'sim', responseMs: 1 }],
+    ['exercise.answered', { exerciseId: 'u02.l03.e01', correct: true, responseMs: 600_001 }],
+    ['exercise.answered', { exerciseId: 'u02.l03.e01', correct: true, responseMs: 1, xp: 5 }],
+    ['review.graded', { cardId: 'em', grade: 6 }],
+    ['review.graded', { cardId: 'em', grade: -1 }],
+    ['review.graded', { cardId: 'em', grade: 2.5 }],
+    ['review.graded', { cardId: 'Em Maior', grade: 3 }],
+    ['review.graded', { cardId: 'a'.repeat(65), grade: 3 }],
+    ['review.graded', { cardId: 'em', grade: 3, dueAt: '2027-01-01T00:00:00Z' }],
+    ['practice.self_reported', { durationSeconds: 0 }],
+    ['practice.self_reported', { durationSeconds: 14_401 }],
+    ['practice.self_reported', { durationSeconds: 60, xp: 100 }],
+  ])('rejeita %s invalido (%j)', (type, payload) => {
+    expect(AnyProgressEventSchema.safeParse(make(type, payload)).success).toBe(false);
+  });
+
+  it('cada schema recusa o payload de outro tipo e a versao 2', () => {
+    expect(
+      EVENT_SCHEMA_BY_TYPE['review.graded'].safeParse(
+        make('review.graded', { durationSeconds: 60 }),
+      ).success,
+    ).toBe(false);
+    expect(
+      EVENT_SCHEMA_BY_TYPE['practice.self_reported'].safeParse({
+        ...make('practice.self_reported', { durationSeconds: 60 }),
+        schemaVersion: 2,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('lessonIdOfExercise', () => {
+    expect(lessonIdOfExercise('u02.l03.e01')).toBe('u02.l03');
   });
 });

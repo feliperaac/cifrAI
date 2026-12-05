@@ -1,26 +1,29 @@
 import { createHash } from 'node:crypto';
 import {
-  DailyGoalSetEventSchema,
   DEFAULT_DAILY_GOAL_XP,
   DEFAULT_DERIVATION_RULES,
-  LessonCompletedEventSchema,
+  EVENT_SCHEMA_BY_TYPE,
+  EVENT_TYPES,
   RULES_VERSION,
   SUPPORTED_EVENT_VERSIONS,
   addDays,
   canonicalJson,
   currentGoal,
   deriveDay,
-  deriveLessonProgress,
+  eventSubjectKey,
   goalForDay,
   isPlausibleDuration,
   isValidTimeZone,
+  lessonIdOfExercise,
   localDateOf,
+  mergeLessonProgress,
   resolveEventTime,
   streakAsOf,
   summarizeStreak,
   type AuthUser,
   type DerivationRules,
-  type ProgressEvent,
+  type EventType,
+  type AnyProgressEvent,
   type ProgressResponse,
   type SyncRequest,
   type SyncResponse,
@@ -47,7 +50,25 @@ export interface SyncStats {
   rejected: number;
   /** Contagem por codigo de rejeicao/aviso. Nunca carrega payload. */
   codes: Record<string, number>;
+  /**
+   * So para o log do servidor: quantos `EVENT_ID_CONFLICT` eram, na verdade, id de OUTRO usuario. O cliente
+   * recebe o mesmo codigo nos dois casos (nao revela a existencia do id); aqui so ha uma contagem.
+   */
+  eventIdOwnedByOther: number;
 }
+
+/** Limites antiabuso do sync (F1-22). Os padroes sao os documentados no ADR-0002 (emenda). */
+export interface SyncLimits {
+  /** Eventos gravados por usuario por dia UTC (por `RECEIVED_AT`). */
+  dailyEventQuota: number;
+  /** guestIds distintos que um usuario pode vincular. */
+  maxGuestClaimsPerUser: number;
+}
+
+export const DEFAULT_SYNC_LIMITS: SyncLimits = { dailyEventQuota: 500, maxGuestClaimsPerUser: 3 };
+
+const DAY_MS = 86_400_000;
+const startOfUtcDay = (d: Date) => new Date(Math.floor(d.getTime() / DAY_MS) * DAY_MS);
 
 export interface SyncOutcome {
   response: SyncResponse;
@@ -58,6 +79,7 @@ export interface ProgressServiceDeps {
   store: ProgressStore;
   catalog: ContentCatalog;
   rules?: Partial<DerivationRules>;
+  limits?: Partial<SyncLimits>;
   now?: () => Date;
 }
 
@@ -65,7 +87,7 @@ interface Candidate {
   index: number;
   rawId: string;
   id: string;
-  event: ProgressEvent;
+  event: AnyProgressEvent;
   hash: string;
   warning: boolean;
 }
@@ -74,7 +96,7 @@ interface Placed extends Candidate {
   row: NewEventRow;
 }
 
-const hashEvent = (event: ProgressEvent): string =>
+const hashEvent = (event: AnyProgressEvent): string =>
   createHash('sha256')
     .update(
       canonicalJson({
@@ -93,10 +115,12 @@ const maxIso = (a: string, b: string) => (a > b ? a : b);
 /** Regras de negocio do sync e do progresso. Sem SQL: tudo passa pelo `ProgressStore`. */
 export class ProgressService {
   private readonly rules: DerivationRules;
+  private readonly limits: SyncLimits;
   private readonly now: () => Date;
 
   constructor(private readonly deps: ProgressServiceDeps) {
     this.rules = { ...DEFAULT_DERIVATION_RULES, ...deps.rules };
+    this.limits = { ...DEFAULT_SYNC_LIMITS, ...deps.limits };
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -107,14 +131,15 @@ export class ProgressService {
     requestDeviceId: string,
   ): { candidate: Omit<Candidate, 'index' | 'rawId'> } | { code: RejectCode } {
     const type = raw.type;
-    if (type !== 'lesson.completed' && type !== 'daily_goal.set') {
+    if (typeof type !== 'string' || !(EVENT_TYPES as readonly string[]).includes(type)) {
       return { code: 'UNSUPPORTED_EVENT_TYPE' };
     }
+    const eventType = type as EventType;
     const version = raw.schemaVersion;
     if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
       return { code: 'INVALID_PAYLOAD' };
     }
-    if (!(SUPPORTED_EVENT_VERSIONS[type] as readonly number[]).includes(version)) {
+    if (!(SUPPORTED_EVENT_VERSIONS[eventType] as readonly number[]).includes(version)) {
       return { code: 'UNSUPPORTED_SCHEMA_VERSION' };
     }
     // ADR-0002 item 1: fuso invalido cai no fuso do perfil em vez de perder o fato.
@@ -122,22 +147,28 @@ export class ProgressService {
       typeof raw.clientTz === 'string' && isValidTimeZone(raw.clientTz)
         ? raw.clientTz
         : user.timezone;
-    const parsed = (
-      type === 'lesson.completed' ? LessonCompletedEventSchema : DailyGoalSetEventSchema
-    ).safeParse({ ...raw, clientTz });
+    const parsed = EVENT_SCHEMA_BY_TYPE[eventType].safeParse({ ...raw, clientTz });
     if (!parsed.success) return { code: 'INVALID_PAYLOAD' };
-    const event: ProgressEvent = parsed.data;
+    const event: AnyProgressEvent = parsed.data;
     if (event.deviceId.toLowerCase() !== requestDeviceId) return { code: 'DEVICE_MISMATCH' };
 
+    // Referencia de conteudo: licao (ou a licao do exercicio) precisa existir, aposentada ou nao.
+    // Cartoes de revisao ainda nao tem catalogo (F1-10): so o formato e validado.
     let warning = false;
-    if (event.type === 'lesson.completed') {
-      const lesson = this.deps.catalog.lessonById(event.payload.lessonId);
+    if (event.type === 'lesson.completed' || event.type === 'exercise.answered') {
+      const lessonId =
+        event.type === 'lesson.completed'
+          ? event.payload.lessonId
+          : lessonIdOfExercise(event.payload.exerciseId);
+      const lesson = this.deps.catalog.lessonById(lessonId);
       if (!lesson) return { code: 'UNKNOWN_CONTENT_REF' };
-      warning = !isPlausibleDuration(
-        event.payload.durationSeconds,
-        lesson.exerciseCount,
-        this.rules.minSecondsPerExercise,
-      );
+      if (event.type === 'lesson.completed') {
+        warning = !isPlausibleDuration(
+          event.payload.durationSeconds,
+          lesson.exerciseCount,
+          this.rules.minSecondsPerExercise,
+        );
+      }
     }
     return {
       candidate: { id: event.eventId.toLowerCase(), event, hash: hashEvent(event), warning },
@@ -170,16 +201,20 @@ export class ProgressService {
       pending.push({ ...candidate, index, rawId });
     });
 
-    const state = await this.deps.store.transaction((tx) =>
-      this.applyBatch(
+    const ownership = { count: 0 };
+    const state = await this.deps.store.transaction((tx) => {
+      // A transacao pode ser repetida pelo store: o contador comeca do zero a cada tentativa.
+      ownership.count = 0;
+      return this.applyBatch(
         tx,
         user,
         { deviceId, guestId, sentAt: req.sentAt },
         pending,
         results,
         receivedAt,
-      ),
-    );
+        ownership,
+      );
+    });
 
     const stats: SyncStats = {
       received: results.length,
@@ -187,6 +222,7 @@ export class ProgressService {
       duplicate: 0,
       rejected: 0,
       codes: {},
+      eventIdOwnedByOther: ownership.count,
     };
     for (const r of results) {
       stats[r.status] += 1;
@@ -205,6 +241,7 @@ export class ProgressService {
     pending: Candidate[],
     results: SyncResult[],
     receivedAt: Date,
+    ownership: { count: number },
   ): Promise<SyncState> {
     const state = await tx.lockState(user.id, DEFAULT_DAILY_GOAL_XP);
     const verdictFor = (
@@ -212,7 +249,9 @@ export class ProgressService {
       existing: { userId: string; payloadHash: string },
     ): SyncResult => {
       if (existing.userId !== user.id) {
-        return { eventId: c.rawId, status: 'rejected', code: 'EVENT_OWNED_BY_OTHER' };
+        // Mesmo codigo de um conflito de hash: o cliente nao aprende que o id existe em outra conta.
+        ownership.count += 1;
+        return { eventId: c.rawId, status: 'rejected', code: 'EVENT_ID_CONFLICT' };
       }
       return existing.payloadHash === c.hash
         ? { eventId: c.rawId, status: 'duplicate' }
@@ -230,22 +269,45 @@ export class ProgressService {
       }
     }
 
-    // 2. Claim de convidado (item 7): so quando ha o que gravar.
-    if (batch.guestId !== null && fresh.length > 0) {
-      let owner = await tx.findGuestClaim(batch.guestId);
-      if (owner === null) {
-        const created = await tx.insertGuestClaim(batch.guestId, user.id, receivedAt);
-        owner = created ? user.id : await tx.findGuestClaim(batch.guestId);
-      }
-      if (owner !== user.id) {
-        for (const c of fresh) {
-          results[c.index] = {
-            eventId: c.rawId,
-            status: 'rejected',
-            code: 'GUEST_ALREADY_CLAIMED',
-          };
+    // 2. Cota diaria (dia UTC por RECEIVED_AT, que o cliente nao controla): so eventos novos consomem;
+    // duplicados e rejeitados nao. Passou da cota, o evento e rejeitado de forma definitiva.
+    // Vem antes do claim para uma conta sem cota nao criar linhas em GUEST_CLAIMS a toa.
+    if (fresh.length > 0) {
+      const used = await tx.countEventsReceivedSince(user.id, startOfUtcDay(receivedAt));
+      const room = Math.max(0, this.limits.dailyEventQuota - used);
+      if (fresh.length > room) {
+        for (const c of fresh.slice(room)) {
+          results[c.index] = { eventId: c.rawId, status: 'rejected', code: 'DAILY_QUOTA_EXCEEDED' };
         }
+        fresh = fresh.slice(0, room);
+      }
+    }
+
+    // 2b. Claim de convidado (item 7): so quando ha o que gravar.
+    // Os pisos de tempo so sao relaxados para claim NOVO ou RECENTE (dentro de guestClaimMaxAgeDays);
+    // um claim antigo continua aceitando os eventos, mas sob os pisos normais de conta.
+    let guestRelaxed = false;
+    if (batch.guestId !== null && fresh.length > 0) {
+      const rejectAll = (code: RejectCode) => {
+        for (const c of fresh) results[c.index] = { eventId: c.rawId, status: 'rejected', code };
         fresh = [];
+      };
+      let claim = await tx.findGuestClaim(batch.guestId);
+      if (claim === null) {
+        if ((await tx.countGuestClaims(user.id)) >= this.limits.maxGuestClaimsPerUser) {
+          rejectAll('GUEST_CLAIM_LIMIT');
+        } else if (await tx.insertGuestClaim(batch.guestId, user.id, receivedAt)) {
+          claim = { userId: user.id, claimedAt: receivedAt };
+        } else {
+          claim = await tx.findGuestClaim(batch.guestId);
+        }
+      }
+      if (fresh.length > 0) {
+        if (claim === null || claim.userId !== user.id) rejectAll('GUEST_ALREADY_CLAIMED');
+        else {
+          const age = receivedAt.getTime() - claim.claimedAt.getTime();
+          guestRelaxed = age <= this.rules.guestClaimMaxAgeDays * DAY_MS;
+        }
       }
     }
 
@@ -260,7 +322,7 @@ export class ProgressService {
           receivedAt: receivedAt.toISOString(),
           deviceLastEffectiveTs: device?.lastEffectiveTs?.toISOString() ?? null,
           accountCreatedAt: user.createdAt,
-          guestEvent: batch.guestId !== null,
+          guestEvent: guestRelaxed,
         },
         this.rules,
       );
@@ -274,7 +336,7 @@ export class ProgressService {
           type: c.event.type,
           schemaVersion: c.event.schemaVersion,
           contentVersion: c.event.contentVersion,
-          subjectKey: c.event.type === 'lesson.completed' ? c.event.payload.lessonId : 'daily_goal',
+          subjectKey: eventSubjectKey(c.event),
           payloadJson: JSON.stringify(c.event.payload),
           payloadHash: c.hash,
           clientTs: new Date(c.event.clientTs),
@@ -360,9 +422,10 @@ export class ProgressService {
     receivedAt: Date,
   ): Promise<ProgressStateRow> {
     const lessonOf = (id: string) => this.deps.catalog.lessonById(id);
+    // So `lesson.completed` e `daily_goal.set` alteram XP, streak, meta e licoes. Os demais tipos
+    // (exercise.answered, review.graded, practice.self_reported) ficam so no log e nao passam daqui.
     const lessonEvents = accepted.filter((p) => p.row.type === 'lesson.completed');
     const goalSets = accepted.filter((p) => p.row.type === 'daily_goal.set');
-    const goalEvents = await tx.goalEvents(user.id);
 
     // Dias afetados: os dos eventos novos e, se a meta mudou, os dias recentes ja registrados.
     const dates = new Set(lessonEvents.map((p) => p.row.localDate));
@@ -376,6 +439,13 @@ export class ProgressService {
         dates.add(row.date);
       }
     }
+
+    // Metas: so as dos dias afetados em diante, mais a ultima anterior (nao le o historico inteiro).
+    // Sem dia afetado, so a meta vigente importa: o `fromDate` no futuro devolve apenas a ultima.
+    const goalEvents =
+      dates.size > 0 || goalSets.length > 0
+        ? await tx.goalEvents(user.id, dates.size > 0 ? [...dates].sort()[0]! : '9999-12-31')
+        : [];
 
     let xpDelta = 0;
     let streakChanged = false;
@@ -407,23 +477,50 @@ export class ProgressService {
     }
 
     if (lessonEvents.length > 0) {
+      // Progresso por licao: soma os eventos NOVOS (plausiveis) ao que ja esta gravado. Igual a reler o
+      // log inteiro, porque o log so cresce e cada evento entra uma vez (idempotencia por eventId).
       const lessonIds = [...new Set(lessonEvents.map((p) => p.row.subjectKey))];
-      const facts = await tx.lessonEventsForLessons(user.id, lessonIds);
+      const current = new Map(
+        (await tx.lessonProgress(user.id, lessonIds)).map((r) => [r.lessonId, r]),
+      );
       const rows: LessonProgressRow[] = [];
       for (const lessonId of lessonIds) {
         const lesson = lessonOf(lessonId);
-        const plausible = facts.filter(
-          (f) =>
-            f.lessonId === lessonId &&
-            lesson !== undefined &&
-            isPlausibleDuration(
-              f.durationSeconds,
-              lesson.exerciseCount,
-              this.rules.minSecondsPerExercise,
-            ),
+        const added = lessonEvents
+          .filter(
+            (p) =>
+              p.row.subjectKey === lessonId &&
+              lesson !== undefined &&
+              isPlausibleDuration(
+                (p.event.payload as { durationSeconds: number }).durationSeconds,
+                lesson.exerciseCount,
+                this.rules.minSecondsPerExercise,
+              ),
+          )
+          .map((p) => {
+            const payload = p.event.payload as {
+              exercisesTotal: number;
+              exercisesCorrect: number;
+            };
+            return {
+              effectiveTs: p.row.effectiveTs.toISOString(),
+              exercisesTotal: payload.exercisesTotal,
+              exercisesCorrect: payload.exercisesCorrect,
+            };
+          });
+        const prev = current.get(lessonId);
+        const derived = mergeLessonProgress(
+          prev && prev.firstCompletedAt && prev.lastCompletedAt
+            ? {
+                completions: prev.completions,
+                bestScore: prev.bestScore,
+                firstCompletedAt: prev.firstCompletedAt.toISOString(),
+                lastCompletedAt: prev.lastCompletedAt.toISOString(),
+              }
+            : null,
+          added,
         );
-        const derived = deriveLessonProgress(plausible);
-        if (derived) {
+        if (derived && added.length > 0) {
           rows.push({
             lessonId,
             completions: derived.completions,

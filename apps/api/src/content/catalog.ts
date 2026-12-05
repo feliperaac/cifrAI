@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { validateUnitsDir, type Unit } from '@cifrai/content';
-import type { CurriculumResponse } from '@cifrai/shared';
+import { canonicalJson, type CurriculumResponse } from '@cifrai/shared';
 
 /** Lição como o servidor a enxerga: só o que XP, plausibilidade e catálogo precisam. */
 export interface CatalogLesson {
@@ -14,7 +14,10 @@ export interface CatalogLesson {
 }
 
 export interface ContentCatalog {
+  /** Versao das REGRAS de derivacao (ids, estado, XP, exercicios); nao muda com titulo ou texto. */
   version: string;
+  /** ETag HTTP forte do curriculo serializado (titulos, objetivos e pre-requisitos incluidos). */
+  etag: string;
   lessonById(id: string): CatalogLesson | undefined;
   /** Resposta de `GET /v1/curriculum`: trilha com lições ativas + aposentadas à parte. */
   curriculum: CurriculumResponse;
@@ -69,10 +72,20 @@ export function buildCatalog(units: readonly Unit[], courseId: string | null): C
     .join('\n');
   const version = createHash('sha256').update(fingerprint).digest('hex').slice(0, 12);
 
+  const curriculum: CurriculumResponse = {
+    contentVersion: version,
+    courseId,
+    units: trail,
+    retiredLessons: retired,
+  };
+  // ETag = hash do que o cliente recebe: qualquer mudanca visivel invalida o cache, mesmo sem mudar `version`.
+  const etag = `"${createHash('sha256').update(canonicalJson(curriculum)).digest('hex').slice(0, 32)}"`;
+
   return {
     version,
+    etag,
     lessonById: (id) => lessons.get(id),
-    curriculum: { contentVersion: version, courseId, units: trail, retiredLessons: retired },
+    curriculum,
   };
 }
 

@@ -3,9 +3,9 @@
 > Fonte da verdade do andamento. Leia antes de agir; atualize ao terminar.
 > Legenda: `[ ]` pendente · `[~]` em andamento · `[x]` concluído (exige entrada no `validation_log.md`) · `[!]` bloqueado
 
-**Última atualização:** 2026-11-29
+**Última atualização:** 2026-12-05
 **Fase atual:** F1 — Núcleo do produto (F0 concluída)
-**Próxima tarefa:** F1-08 (endpoints; registrar rotas dentro do escopo `/v1` do `app.ts`). F1-03 e F1-15 quando o usuário quiser
+**Próxima tarefa:** F1-22 (pendências da revisão de segurança da F1-08), depois F1-10 e F1-11. F3-02/F3-04 (afinador, UI) e F1-03/F1-15 quando o usuário quiser
 **Ambiente:** VM dev (Oracle 19c local) · VM prod: ainda não provisionada
 
 ## Regras de uso
@@ -42,8 +42,9 @@
 - [x] F1-06 `backend-api` Auth (e-mail + senha com argon2, sessão por cookie httpOnly) e modo convidado (VL-0030; ADR-0004; revisão de segurança sem bloqueios)
 - [x] F1-07 `oracle-db` Modelo de progresso: usuários, progresso por lição, log de XP, streak, cartões de revisão. ADR-0002: provar `executeMany`+`batchErrors` em thin mode no 19c e `ON DELETE CASCADE` (VL-0029; migrações V005..V023 aplicadas no Oracle de dev; verificado do zero)
 - [x] F1-21 `backend-api` + `devops-infra` Endurecimento da autenticação (achados do security-reviewer, VL-0030), ANTES da F1-08: (a) limite por e-mail incrementar antes do verify, com teste `Promise.all` (M1); (b) publicar portas de dev só em `127.0.0.1` e fixar `trustProxy` no IP do Caddy (M2); (c) normalizar senha em NFC antes de hash/verify/política; (d) exigir `Bearer ` no bypass de Origin e centralizar extração de credencial + CSRF num plugin para todo método não seguro em `/v1`; (e) rate limit em `/me` e `/logout`; (f) `Retry-After` no 429 por e-mail; (g) revogar a sessão do cookie anterior no login; (h) validar a resposta antes do `setCookie`; (i) corrigir ADR-0004 §4; (j) Caddy: cabeçalhos sem duplicidade e `admin localhost:2019` (VL-0031)
-- [~] F1-08 `backend-api` Endpoints: currículo, progresso, XP, streak, meta diária
+- [x] F1-08 `backend-api` Endpoints: currículo, progresso, XP, streak, meta diária (VL-0032; `POST /v1/sync`, `GET /v1/progress`, `GET /v1/curriculum`; revisão de segurança sem bloqueios, M1 corrigido; pendências na F1-22)
 - [~] F1-09 `frontend-ui` Trilha de unidades (mapa estilo Duolingo), perfil, meta diária, streak (VL-0028, aguarda verificação visual do usuário)
+- [ ] F1-22 `backend-api` + `devops-infra` Pendências da revisão de segurança da F1-08 (VL-0032): (a) M2: `guestClaim` só relaxa pisos para claim novo ou recente (`CLAIMED_AT` dentro de `GUEST_CLAIM_MAX_AGE_DAYS`) e limitar claims por usuário; (b) M3: cota diária de eventos por usuário (ex.: 500/dia) e consultas por janela ou agregados em `LESSON_PROGRESS`, sem reler o histórico inteiro; (c) ETag do currículo com hash do currículo serializado; (d) Dockerfile da API copiar `packages/content/units` e definir `CONTENT_DIR` no compose (hoje a imagem de produção não sobe); (e) `EVENT_OWNED_BY_OTHER` e `EVENT_ID_CONFLICT` indistinguíveis para o cliente; (f) ORA-00060 como 503 com `retry-after`; (g) schemas de `exercise.answered`, `review.graded` e `practice.self_reported` (antes da F1-10/F1-11)
 - [ ] F1-10 `backend-api` Revisão espaçada (SM-2 simplificado) para cifras e acordes
 - [ ] F1-11 `frontend-ui` Offline-first: progresso em IndexedDB e sync ao reconectar
 - [x] F1-13 `audio-dsp` Tocar o acorde ao clicar no `ChordDiagram` (síntese de corda dedilhada, strum 6ª→1ª, notas calculadas das casas e da afinação E A D G B E). Pedido do usuário em 2026-11-15; "idêntico ao violão" não é garantível por síntese: ver relatório e decidir por amostras (CC0) depois (VL-0019, som aprovado pelo usuário)
@@ -66,7 +67,7 @@
 ## F3 — Áudio
 - [ ] F3-01 `audio-dsp` Metrônomo preciso (AudioContext, agendamento antecipado) com contagem visual
 - [ ] F3-02 `audio-dsp` Tons de referência das 6 cordas (E2 A2 D3 G3 B3 E4)
-- [~] F3-03 `audio-dsp` Afinador por microfone (AudioWorklet + detecção de pitch), tolerância ±5 cents. Módulo entregue sem UI em `apps/web/src/audio/tuner/` (YIN, `TunerTracker`, worklet, captura de microfone; 65 testes novos, números do relatório do agente). Falta: validação independente do agente principal e VL; worklet nunca rodou em navegador; ajuste de `minRms`/clareza só com violão real (F4-03)
+- [~] F3-03 `audio-dsp` Afinador por microfone (AudioWorklet + detecção de pitch), tolerância ±5 cents. Módulo entregue sem UI em `apps/web/src/audio/tuner/` (YIN, `TunerTracker`, worklet, captura de microfone; 65 testes novos, números do relatório do agente). VL-0033 (validado offline: lint, tipos, 307 testes web, build). Falta: worklet e microfone nunca rodaram em navegador, UI e `useTuner` (F3-04); ajuste de `minRms`/clareza só com violão real (F4-03)
 - [ ] F3-04 `frontend-ui` UI do afinador e exercício "afine a corda"
 - [ ] F3-05 `audio-dsp` Exercício de ritmo: bater no tempo com o metrônomo (toque na tela)
 - [ ] F3-06 `audio-dsp` (pesquisa) Viabilidade de reconhecer acorde tocado via microfone
@@ -102,8 +103,8 @@ _Nenhum._
 - **Ambiente:** stack dev no ar (`HTTP_PORT=8088 HTTPS_PORT=8443 docker compose -f compose.yaml -f compose.dev.yaml up -d`); web em `http://192.168.20.234:5173`, galeria em `/dev/acordes`. Portas 80/443 e os containers `arasuper-app` e `proxy-nginx` são do usuário: não tocar. Node local 20 (projeto exige 24: CI e Docker usam 24). pnpm em `~/.local/bin`.
 - **Segredos:** `.env` e `.mcp.json` são do usuário e ficam fora do git; nunca ler nem imprimir valores. Testar o CI sempre com o `.env.example`.
 - **Repositório:** `git@github.com:feliperaac/cifrAI.git` (público), branch `main`. Todo push de código dispara o CI e publica imagens no GHCR; commits só de `*.md` e `docs/**` não disparam.
-- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-08. Próximo VL: 0032.
-- **Em andamento em 2026-11-29 (sessão):** F1-08 (backend-api, endpoints sync/progresso/currículo; aguarda relatório, depois `pnpm validate --db --stack`, `security-reviewer` e VL-0032) e F3-03 (módulo entregue, aguarda validação e VL-0033). F1-21 concluída e enviada (VL-0031, CI verde). Próxima da F3: F3-02 (tons de referência) e F3-04 (UI e `useTuner`; exercício "afine a corda" exige estender o schema de `packages/content`). Constantes de afinação do afinador estão locais em `tuning.ts` (diferem de `STANDARD_TUNING_HZ` em <0,2 cent): unificar em `packages/shared` depois.
+- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-22. Próximo VL: 0034.
+- **Sessão de 2026-11-29 a 2026-12-05:** F1-21 concluída (VL-0031) e F1-08 concluída (VL-0032, 30 de 30 na integração Oracle, p95 262 ms para 100 eventos). F3-03 com o módulo de detecção validado (VL-0033). Próxima da F3: F3-02 (tons de referência) e F3-04 (UI e `useTuner`; exercício "afine a corda" exige estender o schema de `packages/content`). Constantes de afinação do afinador estão locais em `tuning.ts` (diferem de `STANDARD_TUNING_HZ` em <0,2 cent): unificar em `packages/shared` depois.
 - **Achado do usuário (2026-11-29):** lições 1 e 2 idênticas no dev. Causa: `useLesson.ts` devolve os exercícios de `u99.l01` (`devLesson`) para qualquer lição do catálogo de dev, trocando só os metadados. Fixture de dev, não defeito do player; decisão do usuário: deixar como está até a F2 trazer conteúdo real (`packages/content/units` está vazio).
 - **Aguardam o usuário:** decisões de F1-01 (teto de XP 100, categorias de lição, XP por exercício, mínimo de exercícios), valores de XP de repetição (20%) e teto diário (500) propostos no ADR-0002, preferência de dedilhado (G 2-1-3 ou 3-2-4; A 1-2-3), se entra acorde com pestana (F/Bm).
 - **Próximas (ordem):** F1-21 (endurecimento da auth, antes da F1-08), F1-08 (endpoints currículo/progresso/sync), F1-10 (SM-2), F1-11 (outbox/sync sobre o `EventStore`), F1-03 (Fretboard; o `FretboardInput` da F1-05 já existe), F1-15 (quizzes de identificar acorde, só com go-ahead; parte do schema já feita), F1-12 (E2E Playwright com projetos mobile 360×640 e desktop 1280×800, ADR-0003). Depois F2 (conteúdo, base Carlevaro/Tárrega, pizzicato na F2-06), F3 (áudio), F4 (APK), F5 (produção, F5-06 LGPD/auth).

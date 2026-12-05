@@ -92,7 +92,7 @@ export interface InsertEventsResult {
   duplicateIndexes: number[];
 }
 
-/** Operações dentro de UMA transação; a implementação Oracle roda após `SELECT ... FOR UPDATE`. */
+/** Operações dentro de UMA transação; a implementação PostgreSQL roda após `SELECT ... FOR UPDATE`. */
 export interface ProgressTx {
   /** Trava a linha de estado do usuario (serializa syncs concorrentes) e a cria se faltar. */
   lockState(userId: string, defaultGoalXp: number): Promise<ProgressStateRow>;
@@ -101,7 +101,7 @@ export interface ProgressTx {
   findGuestClaim(guestId: string): Promise<GuestClaimRow | null>;
   /** Quantos guestIds este usuario ja vinculou (teto por usuario, F1-22). */
   countGuestClaims(userId: string): Promise<number>;
-  /** Eventos gravados para o usuario com `RECEIVED_AT >= since` (cota diaria, F1-22). */
+  /** Eventos gravados para o usuario com `received_at >= since` (cota diaria, F1-22). */
   countEventsReceivedSince(userId: string, since: Date): Promise<number>;
   /** false se o guestId ja estava vinculado (corrida entre usuarios). */
   insertGuestClaim(guestId: string, userId: string, now: Date): Promise<boolean>;

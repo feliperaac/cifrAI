@@ -39,7 +39,7 @@ interface User {
   deviceId: string;
 }
 
-/** Suite HTTP do sync/progresso: roda com store em memoria (sempre) e com Oracle (RUN_DB_TESTS=1). */
+/** Suite HTTP do sync/progresso: roda com store em memoria (sempre) e com PostgreSQL (RUN_DB_TESTS=1). */
 export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp): void {
   describe(name, () => {
     const apps: FastifyInstance[] = [];

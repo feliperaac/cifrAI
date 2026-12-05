@@ -41,7 +41,7 @@ export function collectingStream() {
 const sessionCookie = (res: { cookies: { name: string; value: string }[] }) =>
   res.cookies.find((c) => c.name === '__Host-cifrai_sid');
 
-/** Suite HTTP compartilhada: roda com store em memoria (sempre) e com Oracle (RUN_DB_TESTS=1). */
+/** Suite HTTP compartilhada: roda com store em memoria (sempre) e com PostgreSQL (RUN_DB_TESTS=1). */
 export function defineAuthHttpSuite(name: string, makeApp: MakeApp): void {
   describe(name, () => {
     const apps: FastifyInstance[] = [];

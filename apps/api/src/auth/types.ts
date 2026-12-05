@@ -3,8 +3,12 @@ import type { SessionDelivery } from '@cifrai/shared';
 export interface UserRecord {
   id: string;
   email: string;
-  passwordHash: string;
+  /** null em conta so-Google (sem senha); o login por senha nunca autentica nesse caso. */
+  passwordHash: string | null;
+  googleSub: string | null;
   displayName: string | null;
+  /** Data de nascimento 'YYYY-MM-DD'; null se nao informada. */
+  birthDate: string | null;
   timezone: string;
   locale: string;
   leftHanded: boolean;
@@ -30,6 +34,8 @@ export interface NewUser {
   displayName: string | null;
   timezone: string;
   locale: string;
+  birthDate?: string | null;
+  googleSub?: string | null;
 }
 
 export interface NewSession {
@@ -42,9 +48,9 @@ export interface NewSession {
   absoluteExpiresAt: Date;
 }
 
-/** Acesso a dados de autenticacao. A implementacao Oracle fica em `repositories/`. */
+/** Acesso a dados de autenticacao. A implementacao PostgreSQL fica em `repositories/`. */
 export interface AuthStore {
-  /** USERS + USER_PROGRESS_STATE + SESSIONS na mesma transacao. Lanca AppError EMAIL_TAKEN. */
+  /** users + user_progress_state + sessions na mesma transacao. Lanca AppError EMAIL_TAKEN. */
   createUserWithSession(user: NewUser, session: NewSession, dailyGoalXp: number): Promise<void>;
   findUserByEmail(email: string): Promise<UserRecord | null>;
   /** Cria a sessao e remove as mortas (expiradas/revogadas) do mesmo usuario. */

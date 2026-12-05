@@ -41,7 +41,7 @@ const clone = (d: Data): Data => ({
   seq: d.seq,
 });
 
-/** Fake em memoria do ProgressStore: mesma semantica do Oracle (transacao serializada, rollback). */
+/** Fake em memoria do ProgressStore: mesma semantica do PostgreSQL (transacao serializada, rollback). */
 export function createMemoryProgressStore() {
   let data: Data = {
     states: new Map(),

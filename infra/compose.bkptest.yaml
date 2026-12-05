@@ -1,0 +1,18 @@
+# Override do teste de backup/restore (infra/scripts/test-backup-restore.sh, projeto cifrai-bkptest): sem portas publicadas
+# e com sub-rede propria (172.31.249.0/24), para nao colidir com cifrai (172.31.250.0/24) nem com o stack dev.
+services:
+  postgres:
+    ports: !reset []
+  api:
+    ports: !reset []
+  web:
+    ports: !reset []
+  proxy:
+    ports: !reset []
+    networks: !override
+      internal: {}
+networks:
+  internal:
+    ipam:
+      config: !override
+        - subnet: 172.31.249.0/24

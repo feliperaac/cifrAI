@@ -13,6 +13,7 @@ import { emptyCatalog, type ContentCatalog } from './content/catalog.js';
 import { mapDatabaseError } from './db/errors.js';
 import type { Database } from './db/postgres.js';
 import { AppError, codeForStatus, errorBody } from './errors.js';
+import { serializeError } from './log-serializers.js';
 import { registerNulGuard } from './nul-guard.js';
 import { ProgressService } from './progress/service.js';
 import type { ProgressStore } from './progress/types.js';
@@ -59,6 +60,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     logger: {
       level: opts.silent ? 'silent' : config.logLevel,
       redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
+      serializers: { err: serializeError },
       ...(opts.logStream ? { stream: opts.logStream } : {}),
     },
     genReqId: () => randomUUID(),

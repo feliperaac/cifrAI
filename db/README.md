@@ -23,7 +23,7 @@ Nota: o servico `migrate` do `compose.yaml` ainda aponta para Oracle ate a etapa
   para manter o mesmo contrato. A API continua normalizando no Zod.
 - Sem `GRANT` nas migracoes: os default privileges dao `SELECT, INSERT, UPDATE, DELETE` (e uso de sequences). Duas excecoes, ambas `REVOKE`:
   `progress_events` (log imutavel para o app: sem UPDATE/DELETE) e `flyway_schema_history` (V001; o app nao ve o historico).
-- Compativel com a versao anterior da API (expandir -> migrar -> contrair). **Prod: `pg_dump -Fc` antes de migrar.**
+- Compativel com a versao anterior da API (expandir -> migrar -> contrair). **Prod: `infra/scripts/backup.sh` (`pg_dump -Fc`) antes de migrar.**
 
 ## Tabelas (V001..V010)
 Todas as de progresso tem FK `user_id -> users(id) ON DELETE CASCADE`.
@@ -60,6 +60,13 @@ PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cifrai_app PGPASSWORD=<PG_APP_PASSWORD> PGDA
 - `progress-model.mjs`: privilegios por tabela, FKs `CASCADE`, CHECKs/PK/UNIQUE/NOT NULL por `err.constraint`, `UPDATE`/`DELETE` negados em
   `progress_events`, lote com `unnest + ON CONFLICT (id) DO NOTHING RETURNING`, cascade da exclusao de conta, e rollback sem lixo.
 Tudo roda em transacao revertida (usuarios `f1-07-*@example.invalid`). Integracao em `pnpm validate --db` e na etapa 5.
+
+## Backup e restore
+`infra/scripts/backup.sh` faz `pg_dump -Fc` do banco `cifrai` como `cifrai_mig` (dono do schema; lê tudo, sem superusuário), em `BACKUP_DIR` (padrão `./backups`, ignorado pelo git),
+com SHA-256, verificação `pg_restore --list`, criptografia `age` opcional (`BACKUP_AGE_RECIPIENT`; `BACKUP_REQUIRE_ENCRYPTION=1` torna obrigatória), retenção (`BACKUP_KEEP_DAYS`)
+e hook `BACKUP_UPLOAD_CMD` para cópia **fora da VM** (o backup local não a substitui; há e-mail e hash de senha). `infra/scripts/restore.sh <dump>` restaura em Postgres efêmero (padrão),
+em banco novo (`--target-db`) ou sobre `cifrai` (`--force-overwrite` + confirmação). Papéis não vão no dump; GRANTs/default privileges sim (ACLs), e o restore reaplica `CONNECT`, `PUBLIC` e `search_path`.
+Runbooks e o que foi testado: `docs/runbooks/` (backup-restore, upgrade-major-postgres, troca-senha-papeis). Prova: `infra/scripts/test-backup-restore.sh`.
 
 ## Recomecar do zero (somente dev, destrutivo)
 `docker compose down -v` (apaga o volume `pg_data`; o init recria papeis e schema) e depois `migrate`. Nunca em prod.

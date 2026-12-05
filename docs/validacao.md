@@ -51,6 +51,13 @@ Código de saída: `0` tudo ok; `1` alguma etapa falhou (o resumo diz qual); `2`
 3. Só marque `[x]` em `task_state.md` se a entrada existir e cobrir o critério de aceite da tarefa.
    Itens fora da pipeline (UI em 360×640, teclado/leitor de tela, E2E, revisão de segurança) continuam manuais.
 
+## Backup e restore (prova do critério do ADR-0005)
+`infra/scripts/test-backup-restore.sh` sobe um Postgres efêmero isolado (projeto `cifrai-bkptest`, sem porta publicada, sub-rede 172.31.249.0/24,
+senhas aleatórias, `down -v` ao final), aplica Flyway, insere dados de teste, roda `backup.sh`, restaura (`restore.sh`) em banco novo, em container
+efêmero e por cima de `cifrai` (`--force-overwrite`) e compara contagens, MD5 por tabela, ACLs efetivas do `cifrai_app`, `flyway validate` e
+`db/tests/app-privileges.mjs`. Com `age` no PATH testa também o caminho criptografado; sem ele imprime `NAO TESTADO`. Não faz parte de `pnpm validate`
+nem do CI (ainda). Procedimentos: `docs/runbooks/backup-restore.md`.
+
 ## CI (GitHub Actions)
 
 Workflow: `.github/workflows/ci.yml`. Dispara em push e pull_request para `main` e manualmente (`workflow_dispatch`).

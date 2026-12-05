@@ -25,6 +25,8 @@
     "@cifrai/content": "workspace:*",
     "@cifrai/shared": "workspace:*",
     "@types/oracledb": "6.10.1",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
     "tsup": "9.0.0",
     "tsx": "4.23.15"
   }

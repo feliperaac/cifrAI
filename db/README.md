@@ -1,88 +1,65 @@
-# db - migracoes Oracle (F0-05)
+# db - migracoes PostgreSQL (ADR-0005)
 
-Usuarios/DBA: ver `db/admin/README.md`. Aqui ficam as migracoes (Flyway) e testes de privilegio.
+Banco: PostgreSQL 17 em container (servico `postgres` do Compose). Papeis e schema nascem em
+`infra/postgres/init/01-roles.sh` (so em volume vazio): `cifrai_admin` (bootstrap), `cifrai_mig` (dono do schema `cifrai`, so Flyway)
+e `cifrai_app` (DML minimo via `ALTER DEFAULT PRIVILEGES FOR ROLE cifrai_mig IN SCHEMA cifrai`).
+As migracoes Oracle antigas ficam em `db/legacy-oracle/migrations` (so consulta; o Flyway nao le; remover na etapa 8 do ADR-0005).
 
-## Flyway (D4 fechada)
-Imagem fixa `flyway/flyway:13.12.2-alpine` (OSS/Community). Detecta e migra **Oracle 19.0** sem plugin extra
-(o driver Oracle ja vem na imagem). Conecta como `CIFRAI_MIG` por service name (`ORACLE_HOST/PORT/SERVICE` do `.env`).
-Variaveis do `.env`: `ORACLE_MIG_USER`, `ORACLE_MIG_PASSWORD` (nunca commitar).
-
-## Comandos (a partir da raiz do repo)
-```
-docker compose --profile migrate run --rm migrate info
-docker compose --profile migrate run --rm migrate validate
-docker compose --profile migrate run --rm migrate migrate
-```
-Reaplicar `migrate` sem migracao nova nao faz nada ("up to date").
+## Flyway
+Imagem fixa `flyway/flyway:13.12.2-alpine` (OSS). Detecta PostgreSQL 17.x sem aviso de versao nao suportada.
+Conecta como `cifrai_mig`, schema `cifrai` (o `search_path` do papel); historico em `cifrai.flyway_schema_history`.
+Nota: o servico `migrate` do `compose.yaml` ainda aponta para Oracle ate a etapa 5 (devops-infra); a URL correta e
+`jdbc:postgresql://postgres:5432/cifrai`, usuario `cifrai_mig`.
 
 ## Convencoes
-- `V<nnn>__descricao.sql`, imutavel apos aplicada; mudanca = arquivo novo; forward-only (Community nao tem undo).
-- **Um DDL por arquivo**: DDL tem commit implicito no Oracle; falha no meio deixaria estado parcial (`flyway repair`).
-- Sem `;` final nem `/` em arquivo de um unico comando.
-- Compativel com a versao anterior da API (expandir -> migrar -> contrair).
-- Tabela de historico: `CIFRAI_MIG."flyway_schema_history"` (minuscula, entre aspas; o APP nao enxerga).
-- Dev nao exige backup. **Prod: backup do schema antes de migrar** (`infra/scripts/backup.sh`, ainda a criar).
+- `V<nnn>__descricao.sql`, **consolidado por tabela** (tabela + constraints + indices no mesmo arquivo). A reescrita do zero vale
+  porque nunca houve deploy com dados; a imutabilidade volta a valer estritamente a partir do primeiro deploy em prod.
+- DDL e transacional no PostgreSQL: o arquivo inteiro aplica ou nada aplica. `CREATE INDEX CONCURRENTLY` exige
+  `executeInTransaction=false` (so em tabela grande em prod).
+- snake_case minusculo. Constraints **nomeadas** e estaveis (a API usa `err.constraint`): `pk_`, `uq_`, `fk_`, `ck_`, `ix_`.
+- Tipos: `uuid` (`gen_random_uuid()`), `boolean`, `timestamptz` (UTC), `date`, `bytea` (hashes, com `CHECK (octet_length = 32)`),
+  `integer`/`bigint`, `varchar(n)` (n em caracteres), `numeric(4,2)` so em `review_cards.easiness` (o `pg` devolve string).
+- Oracle tratava `''` como NULL; aqui os campos obrigatorios tem `CHECK (col <> '')` (e `display_name`/`subject_key` opcionais tambem),
+  para manter o mesmo contrato. A API continua normalizando no Zod.
+- Sem `GRANT` nas migracoes: os default privileges dao `SELECT, INSERT, UPDATE, DELETE` (e uso de sequences). Duas excecoes, ambas `REVOKE`:
+  `progress_events` (log imutavel para o app: sem UPDATE/DELETE) e `flyway_schema_history` (V001; o app nao ve o historico).
+- Compativel com a versao anterior da API (expandir -> migrar -> contrair). **Prod: `pg_dump -Fc` antes de migrar.**
 
-## Acesso do CIFRAI_APP (decisao)
-Tabelas pertencem a `CIFRAI_MIG`. O APP usa **`ALTER SESSION SET CURRENT_SCHEMA = CIFRAI_MIG`**
-(node-oracledb: `connection.currentSchema = ...` ou `sessionCallback` do pool; nome vindo de `ORACLE_SCHEMA`,
-padrao `CIFRAI_MIG`), em vez de sinonimos: `CIFRAI_MIG` nao tem `CREATE SYNONYM` e isso evita uma migracao por tabela.
-CURRENT_SCHEMA so muda a resolucao de nomes; a seguranca vem dos `GRANT` por tabela, uma migracao `V...__grant_app_<tabela>.sql`
-a cada tabela nova (so `SELECT, INSERT, UPDATE, DELETE`). Sem DDL, sem acesso ao historico do Flyway.
-O codigo SQL da API usa nomes nao qualificados (`FROM USERS`).
+## Tabelas (V001..V010)
+Todas as de progresso tem FK `user_id -> users(id) ON DELETE CASCADE`.
 
-## Tabelas atuais
-`USERS` (PK `RAW(16)` via `SYS_GUID()`, e-mail unico e obrigatoriamente minusculo) e `APP_SETTINGS` (chave + JSON validado).
-
-Modelo de progresso (F1-07, V005..V023, ADR-0002 item 8). Todas com FK `USER_ID -> USERS(ID) ON DELETE CASCADE`:
-
-| Tabela | PK | Grant ao `CIFRAI_APP` | Indices (alem da PK) |
+| Migracao | Tabela | PK | Observacoes |
 |---|---|---|---|
-| `PROGRESS_EVENTS` (log append-only) | `ID` | **`SELECT, INSERT`** | `IX_PROGRESS_EVENTS_USER_EFF (USER_ID, EFFECTIVE_TS)`, `..._USER_SUBJ (USER_ID, SUBJECT_KEY, EFFECTIVE_TS)`, `..._USER_DATE (USER_ID, LOCAL_DATE)`; `UQ_PROGRESS_EVENTS_SERVER_SEQ` |
-| `SYNC_DEVICES` | `(USER_ID, DEVICE_ID)` | `SELECT, INSERT, UPDATE, DELETE` | - |
-| `USER_PROGRESS_STATE` (linha de lock do sync) | `USER_ID` | `SELECT, INSERT, UPDATE, DELETE` | - |
-| `DAILY_ACTIVITY` | `(USER_ID, LOCAL_DATE)` | `SELECT, INSERT, UPDATE, DELETE` | - |
-| `LESSON_PROGRESS` | `(USER_ID, LESSON_ID)` | `SELECT, INSERT, UPDATE, DELETE` | - |
-| `REVIEW_CARDS` | `(USER_ID, CARD_ID)` | `SELECT, INSERT, UPDATE, DELETE` | `IX_REVIEW_CARDS_USER_DUE (USER_ID, DUE_AT)` |
-| `GUEST_CLAIMS` | `GUEST_ID` | `SELECT, INSERT, UPDATE, DELETE` | `IX_GUEST_CLAIMS_USER (USER_ID)` (FK) |
+| V001 | `users` | `id` uuid | `email` unico e minusculo; `password_hash` NULL-able; `google_sub` unico NULL-able; `birth_date`; `display_name`; `ck_users_login_method` exige senha ou Google |
+| V002 | `app_settings` | `setting_key` | valor `text` com `IS JSON` |
+| V003 | `sessions` | `id` | `token_hash` bytea(32) unico; `client_kind` in (`web`,`native`); `ix_sessions_user` |
+| V004 | `progress_events` | `id` | `payload` text `IS JSON OBJECT` <= 4000; `server_seq` identity + unico; indices `user_eff`, `user_subj`, `user_date`, `user_received` (F1-23); `REVOKE UPDATE, DELETE` do app |
+| V005 | `sync_devices` | `(user_id, device_id)` | |
+| V006 | `user_progress_state` | `user_id` | linha de lock do sync (`FOR UPDATE`) |
+| V007 | `daily_activity` | `(user_id, local_date)` | |
+| V008 | `lesson_progress` | `(user_id, lesson_id)` | |
+| V009 | `review_cards` | `(user_id, card_id)` | `ix_review_cards_user_due` |
+| V010 | `guest_claims` | `guest_id` | `ix_guest_claims_user` (FK) |
 
-Decisoes de modelagem (onde o ADR nao fixou):
-- Contadores das projecoes sao `NOT NULL DEFAULT 0` (`RULES_VERSION` default 1); `USER_PROGRESS_STATE.DAILY_GOAL_XP` default 0 (= sem meta definida; a API define a meta padrao do produto ao criar a linha).
-- Timestamps de auditoria (`RECEIVED_AT`, `FIRST_SEEN_AT`, `LAST_SYNC_AT`, `CLAIMED_AT`, `UPDATED_AT`) tem default UTC; o resto e informado pela API.
-- `SERVER_SEQ` e `GENERATED ALWAYS AS IDENTITY` + `UNIQUE`: a API nao pode informa-lo (ORA-32795). Pode haver buracos na sequencia (rollback/cache); serve para ordem, nao para contagem.
-- `PROGRESS_EVENTS.GUEST_ID` nao tem FK (o convidado nao existe no servidor). `DEVICE_ID` tambem nao (`SYNC_DEVICES` e criada depois do primeiro evento aceito).
+- `progress_events.guest_id` e `device_id` nao tem FK (convidado nao existe no servidor; `sync_devices` nasce depois do 1o evento).
+- `server_seq` e `GENERATED ALWAYS AS IDENTITY` + `UNIQUE`: a API nao informa; pode haver buracos; serve para ordem, nao contagem.
+- Timestamps de auditoria tem `DEFAULT now()` (timestamptz e absoluto; o papel app roda com `timezone=UTC`).
+- Exclusao de conta (LGPD): somente `DELETE FROM users WHERE id = $1`; o cascade roda com os direitos do dono e apaga `progress_events`
+  sem o app ter `DELETE` nela (provado em `db/tests/progress-model.mjs`).
 
-### Menor privilegio em `PROGRESS_EVENTS` e exclusao de conta
-O `CIFRAI_APP` so tem `SELECT, INSERT` em `PROGRESS_EVENTS`: nao ha `UPDATE` nem `DELETE` direto (ambos dao ORA-01031), entao o log e
-imutavel para a aplicacao. A exclusao de conta (LGPD) exige **somente `DELETE` em `USERS`**: o `ON DELETE CASCADE` e executado pelo
-motor com os direitos do dono do schema e nao exige privilegio do usuario sobre as tabelas filhas (provado em `progress-model.mjs`).
-Portanto a rotina de exclusao faz `DELETE FROM USERS WHERE ID = :id` (uma transacao) e nao precisa de nada alem disso. Se um dia for
-necessario apagar eventos sem apagar o usuario (ex.: arquivamento/retencao), isso exige uma migracao nova concedendo `DELETE` (ou um job
-com usuario proprio) e deve passar por revisao de seguranca.
-O cascade apaga linhas por `USER_ID`; em `PROGRESS_EVENTS` os indices `(USER_ID, ...)` evitam full scan.
-
-## Testes
+## Testes (contra um Postgres com as migracoes aplicadas)
+O driver `pg` e devDependency de `apps/api` (os scripts o resolvem de la, tambem a partir do host). Variaveis padrao do `pg`:
 ```
-docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps \
-  -v ./db/tests/app-privileges.mjs:/repo/apps/api/scripts/app-privileges.mjs:ro \
-  api node scripts/app-privileges.mjs
+PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cifrai_app PGPASSWORD=<PG_APP_PASSWORD> PGDATABASE=cifrai \
+  node db/tests/app-privileges.mjs
+  node db/tests/progress-model.mjs
 ```
-Roda como `CIFRAI_APP`: DML ok, constraints, DDL negado (ORA-01031). Tudo com rollback. Requer imagem dev (`--build` se preciso). O mount cria um stub vazio em `apps/api/scripts/app-privileges.mjs` (root); `pnpm validate --db` o remove ao final. O WORKDIR da imagem dev e `/repo/apps/api`.
-Tudo isso em um comando: `pnpm validate --db`.
-
-Modelo de progresso (F1-07), mesmo padrao:
-```
-docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps \
-  -v ./db/tests/progress-model.mjs:/repo/apps/api/scripts/progress-model.mjs:ro \
-  api node scripts/progress-model.mjs
-```
-Como `CIFRAI_APP`: privilegios por tabela (dicionario `ALL_TAB_PRIVS`), UPDATE/DELETE negados em `PROGRESS_EVENTS`, FKs `CASCADE`,
-CHECKs (JSON, `LATE`, `GOAL_MET`, `COUNTS_FOR_STREAK`), PK/FK/NOT NULL, `SERVER_SEQ` (UNIQUE + `GENERATED ALWAYS`),
-`executeMany` com `batchErrors: true` em thin mode, e `DELETE FROM USERS` apagando as 7 tabelas sem tocar em outro usuario.
-Tudo roda numa unica transacao que termina em `ROLLBACK` (usuarios de teste `f1-07-*@example.invalid`), e o fim confere que nao sobrou nada.
-Tambem roda dentro de `pnpm validate --db`.
+- `app-privileges.mjs`: sessao como `cifrai_app` (search_path `cifrai`, timezone UTC); DML ok; UNIQUE/CHECK de `users` e `app_settings`;
+  DDL negado (CREATE/ALTER/DROP/TRUNCATE/INDEX/SCHEMA/ROLE = `42501`); sem CREATE em `cifrai`/`public`; nenhum privilegio fora do schema
+  `cifrai`; CONNECT so no banco `cifrai`; historico do Flyway inacessivel.
+- `progress-model.mjs`: privilegios por tabela, FKs `CASCADE`, CHECKs/PK/UNIQUE/NOT NULL por `err.constraint`, `UPDATE`/`DELETE` negados em
+  `progress_events`, lote com `unnest + ON CONFLICT (id) DO NOTHING RETURNING`, cascade da exclusao de conta, e rollback sem lixo.
+Tudo roda em transacao revertida (usuarios `f1-07-*@example.invalid`). Integracao em `pnpm validate --db` e na etapa 5.
 
 ## Recomecar do zero (somente dev, destrutivo)
-`flyway clean` vem desabilitado. Para limpar o schema `CIFRAI_MIG` inteiro:
-`docker compose --profile migrate run --rm -e FLYWAY_CLEAN_DISABLED=false migrate clean` e depois `migrate`.
-Nunca em prod. Alternativa: `db/admin/drop_users.sql` + `create_users.sql`.
+`docker compose down -v` (apaga o volume `pg_data`; o init recria papeis e schema) e depois `migrate`. Nunca em prod.

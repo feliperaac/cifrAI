@@ -4,6 +4,8 @@
 # Cabecalhos: a API ja envia nosniff, Referrer-Policy, CSP e CORP; o Caddy usa "?" (so define se ausente).
 {
 	admin localhost:2019
+	# Acesso por IP (LAN): o navegador nao envia SNI; sem isto o handshake falha. Defina DEFAULT_SNI com o IP.
+	default_sni {$DEFAULT_SNI:localhost}
 }
 
 {$SITE_ADDRESS:localhost} {

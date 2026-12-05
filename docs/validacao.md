@@ -36,6 +36,9 @@ Código de saída: `0` tudo ok; `1` alguma etapa falhou (o resumo diz qual); `2`
   "OK, mas com etapas PULADAS" (não é validação completa). O script só confere se o `.env` existe; nunca lê nem imprime valores.
 - `--stack` sempre derruba o stack ao sair (trap), inclusive em falha ou Ctrl+C. O stack usa `compose.dev.yaml`
   (ainda não existe `compose.prod.yaml`).
+- Currículo na imagem prod: o estágio `prod` do `api.Dockerfile` copia `packages/content/units` para `/app/content/units`
+  (root, somente leitura para `node`) e define `CONTENT_DIR`; a API recusa subir sem o diretório. `compose.dev.yaml` aponta
+  `CONTENT_DIR` para o bind mount `/repo/packages/content/units`. Com `units` só com `.gitkeep`, o catálogo sobe vazio.
 - Node diferente de 24: apenas avisa. pnpm é procurado em `~/.local/bin` se não estiver no PATH.
 - O script nunca executa `flyway clean`, `DROP` ou `TRUNCATE`.
 - `--db` remove ao final o arquivo vazio `apps/api/scripts/app-privileges.mjs` criado pelo bind mount do Docker.

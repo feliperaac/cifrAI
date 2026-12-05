@@ -6,6 +6,7 @@ services:
       target: dev
     environment:
       NODE_ENV: development
+      CONTENT_DIR: /repo/packages/content/units
       # a imagem so instala deps do api; sem isso o pnpm tenta instalar as do web ao rodar.
       pnpm_config_verify_deps_before_run: 'false'
     volumes:

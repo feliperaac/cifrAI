@@ -24,6 +24,7 @@ services:
       # Confia no X-Forwarded-For so do Caddy (IP fixo na rede interna, ver networks.internal).
       TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}
+      CONTENT_DIR: /app/content/units
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     healthcheck:
@@ -64,6 +65,7 @@ services:
       net.ipv4.ip_unprivileged_port_start: 0
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      DEFAULT_SNI: ${DEFAULT_SNI:-localhost}
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config
     ports:

@@ -36,6 +36,9 @@ FROM ${NODE_IMAGE} AS prod
 ENV NODE_ENV=production API_PORT=3000
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
+# Curriculo (conteudo como codigo): root:root, somente leitura para o usuario node. API recusa subir sem ele.
+COPY --from=build /repo/packages/content/units /app/content/units
+ENV CONTENT_DIR=/app/content/units
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \

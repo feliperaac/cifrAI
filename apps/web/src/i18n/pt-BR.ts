@@ -91,6 +91,8 @@ export const messages = {
   'tuner.bass.string.1': 'Sol',
   'tuner.bass.tip':
     'Para afinar o contrabaixo, aperte a corda na 12ª casa e afine essa nota (uma oitava acima da corda solta; mais fácil de o microfone captar).',
+  'tuner.bass.help': 'Dica',
+  'tuner.reading.label': 'Leitura da afinação',
   'tuner.bass.fret12': 'Afinar na 12ª casa',
   'tuner.bass.fret12.on': 'Aperte a corda na 12ª casa. O alvo é a nota uma oitava acima.',
   'tuner.bass.fret12.off':

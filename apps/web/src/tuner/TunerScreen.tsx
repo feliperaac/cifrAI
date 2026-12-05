@@ -72,6 +72,8 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
   const tuner = useTuner(tunerOptions);
   const tone = (useReferenceTone ?? useDefaultReferenceTone)();
   const reducedMotion = usePrefersReducedMotion();
+  const [bassHelpOpen, setBassHelpOpen] = useState(false);
+  const [toneBlockedTap, setToneBlockedTap] = useState(false);
   const { instrument } = tuner;
   const isBass = instrument === 'bass';
   const listening = tuner.status === 'listening';
@@ -103,21 +105,23 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
 
   const turnOn = () => {
     tone.stop();
+    setToneBlockedTap(false);
     void tuner.start();
   };
 
   const toneError = tone.error === null ? null : t(TONE_ERROR_KEYS[tone.error]);
 
+  const showToneBar =
+    (listening && toneBlockedTap) || tone.playingString !== null || toneError !== null;
+
   return (
-    <section aria-labelledby="page-title" className="flex flex-col gap-4 py-4">
-      <header className="flex flex-col gap-1">
-        <h1 id="page-title" className="font-display text-2xl font-extrabold">
-          {t('tuner.title')}
-        </h1>
-        <p className="m-0 text-muted">{t('tuner.description')}</p>
+    <section aria-labelledby="page-title" className="tuner-screen" data-instrument={instrument}>
+      <header className="sr-only">
+        <h1 id="page-title">{t('tuner.title')}</h1>
+        <p>{t('tuner.description')}</p>
       </header>
 
-      <div role="group" aria-labelledby="tuner-instrument-label" className="flex flex-col gap-2">
+      <div role="group" aria-labelledby="tuner-instrument-label" className="tuner-config">
         <h2 id="tuner-instrument-label" className="sr-only">
           {t('tuner.instrument.label')}
         </h2>
@@ -140,111 +144,45 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
         </div>
         {isBass && (
           <div className="tuner-bass-tip">
-            <p className="m-0 font-semibold">{t('tuner.bass.tip')}</p>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={tuner.twelfthFret}
-              className="tuner-switch"
-              onClick={() => tuner.setTwelfthFret(!tuner.twelfthFret)}
-            >
-              <span className="tuner-switch__track" aria-hidden="true">
-                <span className="tuner-switch__thumb" />
-              </span>
-              {t('tuner.bass.fret12')}
-            </button>
-            <p className="m-0 text-sm text-muted">
-              {tuner.twelfthFret ? t('tuner.bass.fret12.on') : t('tuner.bass.fret12.off')}
-            </p>
-          </div>
-        )}
-      </div>
-
-      <div className="card tuner-panel" data-variant="raised">
-        {tuner.status === 'error' && tuner.error !== null ? (
-          <div role="alert" className="flex flex-col items-start gap-3">
-            <p className="m-0 font-display text-lg font-bold text-danger">
-              {t('tuner.error.title')}
-            </p>
-            <p className="m-0">{t(ERROR_KEYS[tuner.error])}</p>
-            <Button onClick={turnOn}>{t('ui.retry')}</Button>
-          </div>
-        ) : !listening ? (
-          <div className="flex flex-col items-start gap-3">
-            <p className="m-0 text-muted">
-              {tuner.status === 'starting' ? t('tuner.starting') : t('tuner.idle')}
-            </p>
-            <Button fullWidth loading={tuner.status === 'starting'} onClick={turnOn}>
-              {t('tuner.start')}
-            </Button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <div className="tuner-readout" data-in-tune={direction === 'inTune'}>
-              {hasReading &&
-              tuner.note !== null &&
-              tuner.cents !== null &&
-              tuner.frequency !== null ? (
-                <>
-                  <p
-                    className="tuner-note"
-                    aria-label={`${t('tuner.noteLabel')}: ${noteLabel(tuner.note)}`}
-                  >
-                    {noteLabel(tuner.note)}
-                  </p>
-                  <p className="m-0 font-bold">
-                    {tuner.targetString
-                      ? tp('tuner.stringLabel', {
-                          n: tuner.targetString.number,
-                          name: stringNameOf(instrument, tuner.targetString.number),
-                        })
-                      : ''}
-                  </p>
-                  <p className="tuner-numbers m-0 text-muted">
-                    {tp('tuner.hz', { hz: tuner.frequency.toFixed(1).replace('.', ',') })}
-                    {' · '}
-                    {tp('tuner.centsReadout', { cents: formatCents(tuner.cents) })}
-                  </p>
-                </>
-              ) : (
-                <p className="tuner-rest">{t('tuner.rest')}</p>
+            <div className="tuner-bass-tip__row">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={tuner.twelfthFret}
+                className="tuner-switch"
+                onClick={() => tuner.setTwelfthFret(!tuner.twelfthFret)}
+              >
+                <span className="tuner-switch__track" aria-hidden="true">
+                  <span className="tuner-switch__thumb" />
+                </span>
+                {t('tuner.bass.fret12')}
+              </button>
+              <button
+                type="button"
+                className="tuner-chip tuner-chip--ghost"
+                aria-expanded={bassHelpOpen}
+                aria-controls="tuner-bass-help"
+                onClick={() => setBassHelpOpen((open) => !open)}
+              >
+                {t('tuner.bass.help')}
+              </button>
+            </div>
+            <div id="tuner-bass-help" hidden={!bassHelpOpen} className="tuner-bass-tip__help">
+              <p className="m-0 font-semibold">{t('tuner.bass.tip')}</p>
+              <p className="m-0 text-sm text-muted">
+                {tuner.twelfthFret ? t('tuner.bass.fret12.on') : t('tuner.bass.fret12.off')}
+              </p>
+              {tuner.twelfthFret && (
+                <p className="m-0 text-sm text-muted">{t('tuner.bass.toneNote')}</p>
               )}
             </div>
-
-            <CentsMeter cents={hasReading ? tuner.cents : null} inTune={direction === 'inTune'} />
-
-            <p className="tuner-verdict" data-direction={direction ?? 'none'}>
-              {direction === 'inTune' && (
-                <>
-                  <CheckIcon />
-                  {t('tuner.inTune')}
-                </>
-              )}
-              {direction === 'low' && (
-                <>
-                  <ArrowIcon up />
-                  {t('tuner.low')}
-                </>
-              )}
-              {direction === 'high' && (
-                <>
-                  <ArrowIcon up={false} />
-                  {t('tuner.high')}
-                </>
-              )}
-            </p>
-
-            <Button variant="secondary" fullWidth onClick={() => void tuner.stop()}>
-              {t('tuner.stop')}
-            </Button>
           </div>
         )}
-        <p className="m-0 mt-3 text-sm text-muted">{t('tuner.privacy')}</p>
       </div>
 
-      <div role="group" aria-labelledby="tuner-target-label" className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-3">
-          <h2 id="tuner-target-label" className="m-0 font-display text-lg font-bold">
+      <div role="group" aria-labelledby="tuner-target-label" className="tuner-target">
+        <div className="tuner-target__head">
+          <h2 id="tuner-target-label" className="m-0 font-display text-base font-bold">
             {t('tuner.target.label')}
           </h2>
           <button
@@ -267,29 +205,124 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
           toneBlocked={listening}
           onSelect={(n) => tuner.setTarget(n)}
           onTone={(n) => {
-            if (listening) return;
+            if (listening) {
+              setToneBlockedTap(true);
+              return;
+            }
             if (tone.playingString === n && tone.playingInstrument === instrument) tone.stop();
             else tone.playString(n, instrument);
           }}
         />
       </div>
 
-      <div className="flex flex-col gap-2">
-        <p className="m-0 text-sm text-muted">
-          {listening ? t('tuner.tone.micOn') : t('tuner.tone.hint')}
-        </p>
-        {isBass && tuner.twelfthFret && (
-          <p className="m-0 text-sm text-muted">{t('tuner.bass.toneNote')}</p>
-        )}
-        {tone.playingString !== null && (
-          <Button variant="ghost" onClick={tone.stop}>
-            {t('tuner.tone.stop')}
-          </Button>
-        )}
-        {toneError !== null && (
-          <p role="alert" className="m-0 text-sm text-danger">
-            {toneError}
-          </p>
+      {showToneBar && (
+        <div className="tuner-tonebar">
+          {listening && toneBlockedTap && (
+            <p className="m-0 text-sm text-muted">{t('tuner.tone.micOn')}</p>
+          )}
+          {tone.playingString !== null && (
+            <Button variant="ghost" onClick={tone.stop}>
+              {t('tuner.tone.stop')}
+            </Button>
+          )}
+          {toneError !== null && (
+            <p role="alert" className="m-0 text-sm text-danger">
+              {toneError}
+            </p>
+          )}
+        </div>
+      )}
+
+      <div
+        className="card tuner-dock"
+        data-variant="raised"
+        data-status={tuner.status}
+        role="group"
+        aria-label={t('tuner.reading.label')}
+      >
+        {tuner.status === 'error' && tuner.error !== null ? (
+          <div role="alert" className="tuner-dock__error">
+            <p className="m-0 font-display text-base font-bold text-danger">
+              {t('tuner.error.title')}
+            </p>
+            <p className="m-0 text-sm">{t(ERROR_KEYS[tuner.error])}</p>
+            <Button fullWidth onClick={turnOn}>
+              {t('ui.retry')}
+            </Button>
+          </div>
+        ) : !listening ? (
+          <div className="tuner-dock__idle">
+            <p className="m-0 text-sm">
+              {tuner.status === 'starting' ? t('tuner.starting') : t('tuner.idle')}{' '}
+              <span className="text-muted">{t('tuner.tone.hint')}</span>
+            </p>
+            <p className="m-0 text-xs text-muted">{t('tuner.privacy')}</p>
+            <Button fullWidth loading={tuner.status === 'starting'} onClick={turnOn}>
+              {t('tuner.start')}
+            </Button>
+          </div>
+        ) : (
+          <div className="tuner-dock__live">
+            <div className="tuner-readout" data-in-tune={direction === 'inTune'}>
+              {hasReading &&
+              tuner.note !== null &&
+              tuner.cents !== null &&
+              tuner.frequency !== null ? (
+                <>
+                  <p
+                    className="tuner-note"
+                    aria-label={`${t('tuner.noteLabel')}: ${noteLabel(tuner.note)}`}
+                  >
+                    {noteLabel(tuner.note)}
+                  </p>
+                  <div className="tuner-readout__info">
+                    <p className="tuner-verdict" data-direction={direction ?? 'none'}>
+                      {direction === 'inTune' && (
+                        <>
+                          <CheckIcon />
+                          {t('tuner.inTune')}
+                        </>
+                      )}
+                      {direction === 'low' && (
+                        <>
+                          <ArrowIcon up />
+                          {t('tuner.low')}
+                        </>
+                      )}
+                      {direction === 'high' && (
+                        <>
+                          <ArrowIcon up={false} />
+                          {t('tuner.high')}
+                        </>
+                      )}
+                    </p>
+                    <p className="tuner-numbers m-0 text-sm text-muted">
+                      <span className="font-bold text-text">
+                        {tuner.targetString
+                          ? tp('tuner.stringLabel', {
+                              n: tuner.targetString.number,
+                              name: stringNameOf(instrument, tuner.targetString.number),
+                            })
+                          : ''}
+                      </span>
+                      {' · '}
+                      {tp('tuner.hz', { hz: tuner.frequency.toFixed(1).replace('.', ',') })}
+                      {' · '}
+                      {tp('tuner.centsReadout', { cents: formatCents(tuner.cents) })}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <p className="tuner-rest">{t('tuner.rest')}</p>
+              )}
+            </div>
+
+            <CentsMeter cents={hasReading ? tuner.cents : null} inTune={direction === 'inTune'} />
+
+            <Button variant="secondary" fullWidth onClick={() => void tuner.stop()}>
+              {t('tuner.stop')}
+            </Button>
+          </div>
         )}
       </div>
 

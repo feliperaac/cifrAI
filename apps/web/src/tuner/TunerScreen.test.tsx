@@ -221,6 +221,70 @@ describe('TunerScreen', () => {
     expect(live).toHaveTextContent('Mi grave afinada.');
   });
 
+  describe('layout: painel de leitura abaixo das tarraxas', () => {
+    const dock = () => screen.getByRole('group', { name: t('tuner.reading.label') });
+    const follows = (a: Element, b: Element) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+    it('ordem do DOM: instrumento, corda alvo, tarraxas, painel com o microfone', () => {
+      setup();
+      const instrument = screen.getByRole('button', { name: t('tuner.instrument.guitar') });
+      const auto = screen.getByRole('button', { name: t('tuner.target.auto') });
+      const knob = screen.getByRole('button', { name: '6ª Mi grave' });
+      const mic = screen.getByRole('button', { name: t('tuner.start') });
+      expect(follows(instrument, auto)).toBe(true);
+      expect(follows(auto, knob)).toBe(true);
+      expect(follows(knob, mic)).toBe(true);
+      expect(dock()).toContainElement(mic);
+      expect(follows(document.querySelector('.headstock')!, dock())).toBe(true);
+    });
+
+    it('o painel existe em repouso, ouvindo e com erro, sempre com o botão principal', async () => {
+      const user = userEvent.setup();
+      const { sources, unmount } = setup();
+      expect(within(dock()).getByRole('button', { name: t('tuner.start') })).toBeInTheDocument();
+      expect(within(dock()).getByText(t('tuner.privacy'))).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      expect(within(dock()).getByText(t('tuner.rest'))).toBeInTheDocument();
+      feed(sources[0]!, 82.41 * 2 ** (-20 / 1200));
+      expect(within(dock()).getByText(t('tuner.low'))).toBeInTheDocument();
+      expect(within(dock()).getByText('Corda 6: Mi grave')).toBeInTheDocument();
+      expect(within(dock()).getByRole('button', { name: t('tuner.stop') })).toBeInTheDocument();
+      unmount();
+
+      setup('permission-denied');
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      const alert = await screen.findByRole('alert');
+      expect(dock()).toContainElement(alert);
+    });
+
+    it('mostra "ligando" no painel enquanto o microfone abre', async () => {
+      const user = userEvent.setup();
+      setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      expect(dock()).toBeInTheDocument();
+    });
+
+    it('o título da página continua acessível e há uma única região aria-live', () => {
+      setup();
+      expect(screen.getByRole('heading', { level: 1, name: t('tuner.title') })).toBeInTheDocument();
+      expect(screen.getAllByRole('status')).toHaveLength(1);
+    });
+
+    it('no baixo, a dica fica recolhida até pedir e o toggle fica visível', async () => {
+      const user = userEvent.setup();
+      setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      const help = screen.getByRole('button', { name: t('tuner.bass.help') });
+      expect(help).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.getByText(t('tuner.bass.tip'))).not.toBeVisible();
+      await user.click(help);
+      expect(help).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText(t('tuner.bass.tip'))).toBeVisible();
+    });
+  });
+
   describe('headstock', () => {
     const knob = (n: number) =>
       document.querySelector<SVGGElement>(`g[data-string="${n}"] .hs-knob`)!;

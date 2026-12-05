@@ -8,7 +8,7 @@ export type Turn = 'tighten' | 'loosen';
 export type Spin = 'cw' | 'ccw';
 
 const VIEW_W = 360;
-const VIEW_H = 380;
+const VIEW_H = 348;
 const KNOB_X = { left: 52, right: 308 } as const;
 const POST_X = { left: 152, right: 208 } as const;
 const TONE_X = { left: 122, right: 238 } as const;
@@ -46,7 +46,7 @@ const slotsFor = (instrument: InstrumentId): Slot[] => {
 const pct = (value: number, total: number): string => `${(value / total) * 100}%`;
 
 const BODY =
-  'M104 30 C150 12 210 12 256 30 L250 296 C248 312 224 318 220 330 L220 380 L140 380 L140 330 C136 318 112 312 110 296 Z';
+  'M104 30 C150 12 210 12 256 30 L250 296 C248 312 224 318 220 330 L220 348 L140 348 L140 330 C136 318 112 312 110 296 Z';
 
 function Strings({ slots, instrument }: { slots: Slot[]; instrument: InstrumentId }) {
   // Da mais grave à mais aguda, da esquerda para a direita no cavalete (nut).
@@ -146,7 +146,6 @@ export function Headstock({
         <path className="hs-body" d={BODY} />
         <path className="hs-inlay" d="M180 40 L192 54 L180 68 L168 54 Z" />
         <rect className="hs-nut" x="140" y={NUT_Y - 4} width="80" height="8" rx="3" />
-        <line className="hs-fret" x1="140" x2="220" y1="358" y2="358" />
         <Strings slots={slots} instrument={instrument} />
         {slots.map((slot) => {
           const isDetected = detected === slot.n;

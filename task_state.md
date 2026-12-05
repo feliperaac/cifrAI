@@ -5,7 +5,7 @@
 
 **Última atualização:** 2026-12-05
 **Fase atual:** F1 — Núcleo do produto (F0 concluída)
-**Próxima tarefa:** F1-23 (índice da cota), F1-10 e F1-11 (o cliente deve tratar `DAILY_QUOTA_EXCEEDED` e `GUEST_CLAIM_LIMIT` como rejeição definitiva). Afinador (F3-02/F3-04) aguarda o teste do usuário; F1-03/F1-15 quando o usuário quiser
+**Próxima tarefa:** F1-11 (offline e sync; usar ids `chord.*` e tratar `DAILY_QUOTA_EXCEEDED` e `GUEST_CLAIM_LIMIT` como rejeição definitiva), F1-23 (índice da cota). Afinador (F3-02/F3-04) aguarda o teste do usuário; F1-03/F1-15 quando o usuário quiser
 **Ambiente:** VM dev (Oracle 19c local) · VM prod: ainda não provisionada
 
 ## Regras de uso
@@ -46,7 +46,7 @@
 - [~] F1-09 `frontend-ui` Trilha de unidades (mapa estilo Duolingo), perfil, meta diária, streak (VL-0028, aguarda verificação visual do usuário)
 - [x] F1-22 `backend-api` + `devops-infra` Pendências da revisão de segurança da F1-08 (VL-0032): (a) M2: `guestClaim` só relaxa pisos para claim novo ou recente (`CLAIMED_AT` dentro de `GUEST_CLAIM_MAX_AGE_DAYS`) e limitar claims por usuário; (b) M3: cota diária de eventos por usuário (ex.: 500/dia) e consultas por janela ou agregados em `LESSON_PROGRESS`, sem reler o histórico inteiro; (c) ETag do currículo com hash do currículo serializado; (d) Dockerfile da API copiar `packages/content/units` e definir `CONTENT_DIR` no compose (hoje a imagem de produção não sobe); (e) `EVENT_OWNED_BY_OTHER` e `EVENT_ID_CONFLICT` indistinguíveis para o cliente; (f) ORA-00060 como 503 com `retry-after`; (g) schemas de `exercise.answered`, `review.graded` e `practice.self_reported` (antes da F1-10/F1-11) (VL-0035)
 - [ ] F1-23 `oracle-db` Índice `(USER_ID, RECEIVED_AT)` em `PROGRESS_EVENTS` para a contagem da cota diária (VL-0035), migração nova compatível com a API anterior; conferir o plano de execução das consultas novas do sync
-- [ ] F1-10 `backend-api` Revisão espaçada (SM-2 simplificado) para cifras e acordes
+- [x] F1-10 `backend-api` Revisão espaçada (SM-2 simplificado) para cifras e acordes (VL-0037; cartão = acorde `chord.<id>`, `GET /v1/review/due`; decisão pedagógica em aberto sobre cartões de cifras e progressões)
 - [ ] F1-11 `frontend-ui` Offline-first: progresso em IndexedDB e sync ao reconectar
 - [x] F1-13 `audio-dsp` Tocar o acorde ao clicar no `ChordDiagram` (síntese de corda dedilhada, strum 6ª→1ª, notas calculadas das casas e da afinação E A D G B E). Pedido do usuário em 2026-11-15; "idêntico ao violão" não é garantível por síntese: ver relatório e decidir por amostras (CC0) depois (VL-0019, som aprovado pelo usuário)
 - [x] F1-14 `frontend-ui` Nome por extenso abaixo do acorde no `ChordDiagram` (ex.: "G (Sol)", "Am (Lá menor)"). Sugestão do usuário em 2026-11-15 (VL-0020; nome acima do diagrama, aprovado pelo usuário)
@@ -69,7 +69,7 @@
 - [ ] F3-01 `audio-dsp` Metrônomo preciso (AudioContext, agendamento antecipado) com contagem visual
 - [~] F3-02 `audio-dsp` Tons de referência das 6 cordas (E2 A2 D3 G3 B3 E4). VL-0034/VL-0036: tom agora é a corda dedilhada dos exercícios (repete 5×, 12,5 s), com baixo; aguarda o usuário ouvir de novo
 - [~] F3-03 `audio-dsp` Afinador por microfone (AudioWorklet + detecção de pitch), tolerância ±5 cents. Módulo entregue sem UI em `apps/web/src/audio/tuner/` (YIN, `TunerTracker`, worklet, captura de microfone; 65 testes novos, números do relatório do agente). VL-0033 (validado offline: lint, tipos, 307 testes web, build). Falta: worklet e microfone nunca rodaram em navegador, UI e `useTuner` (F3-04); ajuste de `minRms`/clareza só com violão real (F4-03)
-- [~] F3-04 `frontend-ui` UI do afinador e exercício "afine a corda". VL-0034/VL-0036: tela `/afinador` agora é o headstock com tarraxas animadas, modo contrabaixo e 12ª casa; aguarda o usuário olhar 360, 768 e 1280 px e conferir o sentido do giro; o exercício "afine a corda" não entrou (estender o schema de `packages/content`, junto da F2-02)
+- [~] F3-04 `frontend-ui` UI do afinador e exercício "afine a corda". VL-0034/VL-0036/VL-0038: tela `/afinador` agora é o headstock com tarraxas animadas, modo contrabaixo e 12ª casa, painel de leitura fixo abaixo do headstock e colado ao menu; aguarda o usuário olhar 360, 768 e 1280 px e conferir o sentido do giro; o exercício "afine a corda" não entrou (estender o schema de `packages/content`, junto da F2-02)
 - [ ] F3-05 `audio-dsp` Exercício de ritmo: bater no tempo com o metrônomo (toque na tela)
 - [ ] F3-06 `audio-dsp` (pesquisa) Viabilidade de reconhecer acorde tocado via microfone
 
@@ -104,7 +104,7 @@ _Nenhum._
 - **Ambiente:** stack dev no ar (`HTTP_PORT=8088 HTTPS_PORT=8443 docker compose -f compose.yaml -f compose.dev.yaml up -d`); web em `http://192.168.20.234:5173`, galeria em `/dev/acordes`. Portas 80/443 e os containers `arasuper-app` e `proxy-nginx` são do usuário: não tocar. Node local 20 (projeto exige 24: CI e Docker usam 24). pnpm em `~/.local/bin`.
 - **Segredos:** `.env` e `.mcp.json` são do usuário e ficam fora do git; nunca ler nem imprimir valores. Testar o CI sempre com o `.env.example`.
 - **Repositório:** `git@github.com:feliperaac/cifrAI.git` (público), branch `main`. Todo push de código dispara o CI e publica imagens no GHCR; commits só de `*.md` e `docs/**` não disparam.
-- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-23. Próximo VL: 0037.
+- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-23. Próximo VL: 0039.
 - **Sessão de 2026-11-29 a 2026-12-05:** F1-21 concluída (VL-0031) e F1-08 concluída (VL-0032, 30 de 30 na integração Oracle, p95 262 ms para 100 eventos). F3-03 com o módulo de detecção validado (VL-0033). F1-22 concluída (VL-0035). Afinador com tom de corda dedilhada, contrabaixo e headstock (VL-0036). Acesso pelo IP da LAN exige `SITE_ADDRESS="localhost, 192.168.20.234"` e `DEFAULT_SNI=192.168.20.234` no `.env` do usuário (hoje só no ambiente da execução) e a raiz do Caddy confiável no navegador (microfone). Próxima da F3: F3-02 (tons de referência) e F3-04 (UI e `useTuner`; exercício "afine a corda" exige estender o schema de `packages/content`). Constantes de afinação do afinador estão locais em `tuning.ts` (diferem de `STANDARD_TUNING_HZ` em <0,2 cent): unificar em `packages/shared` depois.
 - **Achado do usuário (2026-11-29):** lições 1 e 2 idênticas no dev. Causa: `useLesson.ts` devolve os exercícios de `u99.l01` (`devLesson`) para qualquer lição do catálogo de dev, trocando só os metadados. Fixture de dev, não defeito do player; decisão do usuário: deixar como está até a F2 trazer conteúdo real (`packages/content/units` está vazio).
 - **Aguardam o usuário:** decisões de F1-01 (teto de XP 100, categorias de lição, XP por exercício, mínimo de exercícios), valores de XP de repetição (20%) e teto diário (500) propostos no ADR-0002, preferência de dedilhado (G 2-1-3 ou 3-2-4; A 1-2-3), se entra acorde com pestana (F/Bm).

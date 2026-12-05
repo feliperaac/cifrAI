@@ -1,4 +1,4 @@
-import type { DayLessonEvent, GoalEventRecord } from '@cifrai/shared';
+import type { CardGradeEvent, DayLessonEvent, GoalEventRecord } from '@cifrai/shared';
 
 /** Todos os ids (evento, aparelho, convidado, usuario) circulam como UUID minusculo com hifens. */
 export interface ProgressStateRow {
@@ -82,6 +82,11 @@ export interface ReviewCardRow {
   lastReviewedAt: Date | null;
 }
 
+/** Nota de revisao lida do log (so os eventos de UM cartao), com a chave da ordem canonica. */
+export interface StoredReviewEvent extends CardGradeEvent {
+  cardId: string;
+}
+
 export interface InsertEventsResult {
   /** Indices (em `rows`) das linhas recusadas por unicidade (corrida na PK). */
   duplicateIndexes: number[];
@@ -110,6 +115,14 @@ export interface ProgressTx {
    * suficiente para `goalForDay` em qualquer dia >= fromDate e para `currentGoal`, sem reler o historico.
    */
   goalEvents(userId: string, fromDate: string): Promise<StoredGoalEvent[]>;
+  /** Projecao atual dos cartoes pedidos (chave primaria). */
+  reviewCards(userId: string, cardIds: string[]): Promise<ReviewCardRow[]>;
+  /**
+   * `review.graded` do log SO dos cartoes pedidos (indice por `SUBJECT_KEY`), inclusive os recem-inseridos
+   * nesta transacao e os `LATE`. Nao le o historico do usuario inteiro. Ordem livre: o chamador ordena.
+   */
+  reviewEventsForCards(userId: string, cardIds: string[]): Promise<StoredReviewEvent[]>;
+  upsertReviewCards(userId: string, rows: ReviewCardRow[]): Promise<void>;
   dailyActivity(userId: string, dates: string[]): Promise<DailyActivityRow[]>;
   dailyActivitySince(userId: string, fromDate: string): Promise<DailyActivityRow[]>;
   upsertDailyActivity(userId: string, rows: DailyActivityRow[]): Promise<void>;
@@ -138,4 +151,10 @@ export interface ProgressStore {
   transaction<T>(fn: (tx: ProgressTx) => Promise<T>): Promise<T>;
   /** Leitura consistente para `GET /v1/progress`. */
   snapshot(userId: string, historyFrom: string, now: Date): Promise<ProgressSnapshot>;
+  /** Cartoes vencidos (`DUE_AT <= now`) por vencimento, e o total de vencidos. */
+  dueCards(
+    userId: string,
+    now: Date,
+    limit: number,
+  ): Promise<{ cards: ReviewCardRow[]; dueCount: number }>;
 }

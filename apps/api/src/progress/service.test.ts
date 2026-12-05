@@ -469,7 +469,7 @@ describe('ProgressService: novos tipos e limites (F1-22)', () => {
       u,
       request(d, [
         mk('exercise.answered', { exerciseId: 'u01.l02.e03', correct: false, responseMs: 900 }),
-        mk('review.graded', { cardId: 'g7', grade: 0 }),
+        mk('review.graded', { cardId: 'chord.g7', grade: 0 }),
         mk('practice.self_reported', { durationSeconds: 3600 }),
       ]),
     );
@@ -486,7 +486,7 @@ describe('ProgressService: novos tipos e limites (F1-22)', () => {
         .eventsOf(u.id)
         .map((e) => e.subjectKey)
         .sort(),
-    ).toEqual(['g7', 'practice', 'u01.l02']);
+    ).toEqual(['chord.g7', 'practice', 'u01.l02']);
   });
 
   it('EVENT_ID_CONFLICT e o mesmo para id de outro usuario; so as estatisticas do servidor distinguem', async () => {
@@ -531,5 +531,150 @@ describe('ProgressService: novos tipos e limites (F1-22)', () => {
     expect([over.stats.accepted, over.stats.codes.DAILY_QUOTA_EXCEEDED]).toEqual([1, 2]);
     now = new Date('2026-11-16T00:00:01.000Z'); // virou o dia UTC
     expect((await send(3)).stats.accepted).toBe(3);
+  });
+});
+
+describe('ProgressService: revisao espacada SM-2 (F1-10)', () => {
+  const reviewEvent = (
+    deviceId: string,
+    cardId: string,
+    grade: number,
+    at: Date,
+    clientSeq: number,
+  ) => ({
+    eventId: randomUUID(),
+    type: 'review.graded',
+    schemaVersion: 1,
+    payload: { cardId, grade },
+    contentVersion: 'dev',
+    deviceId,
+    clientSeq,
+    clientTs: at.toISOString(),
+    clientTz: 'America/Rio_Branco',
+  });
+  const cardsOf = (memory: ReturnType<typeof createMemoryProgressStore>, userId: string) =>
+    [...memory.data().cards]
+      .filter(([k]) => k.startsWith(userId))
+      .map(([k, v]) => [k.split('|')[1], v])
+      .sort();
+
+  it('permutacoes e lotes de eventos de varios cartoes dao a mesma projecao REVIEW_CARDS', async () => {
+    const rnd = lcg(7);
+    const cardIds = ['chord.em', 'chord.am', 'chord.g7'];
+    // Um aparelho por evento: o piso de tempo por aparelho (ADR item 3.2) nao deve interferir na ordem.
+    const events = Array.from({ length: 21 }, (_, i) =>
+      reviewEvent(
+        randomUUID(),
+        cardIds[i % 3]!,
+        Math.floor(rnd() * 6),
+        new Date(NOW.getTime() - (i + 1) * 3 * HOUR),
+        i + 1,
+      ),
+    );
+    const run = async (batches: (typeof events)[]) => {
+      const { memory, service, request } = setup();
+      const u = user('11111111-1111-4111-8111-111111111111');
+      for (const batch of batches) {
+        const byDevice = new Map<string, typeof events>();
+        for (const e of batch) byDevice.set(e.deviceId, [...(byDevice.get(e.deviceId) ?? []), e]);
+        for (const [deviceId, list] of byDevice) {
+          const res = await service.sync(u, request(deviceId, list));
+          expect(res.response.results.every((r) => r.status === 'accepted')).toBe(true);
+        }
+      }
+      return cardsOf(memory, u.id);
+    };
+    // referencia: cada aparelho manda tudo de uma vez, em ordem canonica
+    const reference = await run([events]);
+    expect(reference).toHaveLength(3);
+    for (let seed = 1; seed <= 25; seed++) {
+      const r = lcg(seed);
+      const shuffled = shuffle(events, r);
+      const batches: (typeof events)[] = [];
+      for (let i = 0; i < shuffled.length;) {
+        const size = 1 + Math.floor(r() * 5);
+        batches.push(shuffled.slice(i, i + size));
+        i += size;
+      }
+      expect(await run(batches)).toEqual(reference);
+    }
+  });
+
+  it('evento fora de ordem faz replay so do cartao afetado; em ordem soma sem reler o log', async () => {
+    const { memory, service, request } = setup();
+    const u = user();
+    const d = randomUUID();
+    const d2 = randomUUID();
+    // historico grande de OUTROS cartoes e do mesmo
+    await service.sync(
+      u,
+      request(d, [
+        reviewEvent(d, 'chord.am', 5, new Date(NOW.getTime() - 5 * HOUR), 1),
+        reviewEvent(d, 'chord.c', 5, new Date(NOW.getTime() - 4 * HOUR), 2),
+        reviewEvent(d, 'chord.em', 5, new Date(NOW.getTime() - 3 * HOUR), 3),
+      ]),
+    );
+    const base = memory.reads.reviewEvents;
+    // em ordem (posterior): caminho rapido, nenhuma leitura do log de revisao
+    await service.sync(
+      u,
+      request(d, [reviewEvent(d, 'chord.em', 4, new Date(NOW.getTime() - 2 * HOUR), 4)]),
+    );
+    expect(memory.reads.reviewEvents).toBe(base);
+    // fora de ordem (anterior ao ultimo) de outro aparelho: replay SO de chord.em (2 notas + a nova)
+    await service.sync(
+      u,
+      request(d2, [reviewEvent(d2, 'chord.em', 1, new Date(NOW.getTime() - 4 * HOUR), 1)]),
+    );
+    expect(memory.reads.reviewEvents - base).toBe(3);
+    const cards = new Map(
+      cardsOf(memory, u.id) as [string, { repetitions: number; lastReviewedAt: Date }][],
+    );
+    // ordem canonica de chord.em: 1 (erro), 5, 4 -> rep 0 -> 1 -> 2
+    expect(cards.get('chord.em')).toMatchObject({ repetitions: 2, intervalDays: 6 });
+    expect(cards.get('chord.am')).toMatchObject({ repetitions: 1 });
+  });
+
+  it('evento LATE conta; reenvio e idempotente; cartao desconhecido nao projeta nada', async () => {
+    const { memory, service, request } = setup();
+    const u = user();
+    const d = randomUUID();
+    const late = reviewEvent(d, 'chord.d', 5, new Date(NOW.getTime() - 3 * HOUR), 1);
+    const ok = await service.sync(u, request(d, [late]));
+    expect(ok.response.results[0]?.status).toBe('accepted');
+    const again = await service.sync(u, request(d, [late]));
+    expect(again.response.results[0]?.status).toBe('duplicate');
+    expect(cardsOf(memory, u.id)).toHaveLength(1);
+    const bad = await service.sync(
+      u,
+      request(d, [reviewEvent(d, 'chord.zz', 5, new Date(NOW.getTime() - HOUR), 2)]),
+    );
+    expect(bad.response.results[0]).toMatchObject({
+      status: 'rejected',
+      code: 'UNKNOWN_CONTENT_REF',
+    });
+    expect(cardsOf(memory, u.id)).toHaveLength(1);
+  });
+
+  it('reviewDueCount no sync conta so os vencidos do proprio usuario', async () => {
+    const { service, request } = setup();
+    const a = user();
+    const b = user();
+    const d = randomUUID();
+    const e = randomUUID();
+    // nota 5 ha 2 dias: vencido (devido em 1 dia)
+    const res = await service.sync(
+      a,
+      request(d, [reviewEvent(d, 'chord.e', 5, new Date(NOW.getTime() - 48 * HOUR), 1)]),
+    );
+    expect(res.response.state.reviewDueCount).toBe(1);
+    const other = await service.sync(
+      b,
+      request(e, [reviewEvent(e, 'chord.e', 5, new Date(NOW.getTime() - HOUR), 1)]),
+    );
+    expect(other.response.state.reviewDueCount).toBe(0);
+    const list = await service.reviewDue(a, { limit: 20 });
+    expect(list).toMatchObject({ dueCount: 1 });
+    expect(list.cards.map((c) => c.cardId)).toEqual(['chord.e']);
   });
 });

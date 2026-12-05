@@ -12,6 +12,7 @@ import type {
   ReviewCardRow,
   StoredGoalEvent,
   StoredLessonEvent,
+  StoredReviewEvent,
 } from '../progress/types.js';
 
 interface MemEvent extends NewEventRow {
@@ -25,7 +26,7 @@ interface Data {
   claims: Map<string, { userId: string; count: number; claimedAt: Date }>;
   activity: Map<string, DailyActivityRow>;
   lessons: Map<string, LessonProgressRow>;
-  cards: ReviewCardRow[];
+  cards: Map<string, ReviewCardRow>;
   seq: number;
 }
 
@@ -36,7 +37,7 @@ const clone = (d: Data): Data => ({
   claims: new Map([...d.claims].map(([k, v]) => [k, { ...v }])),
   activity: new Map([...d.activity].map(([k, v]) => [k, { ...v }])),
   lessons: new Map([...d.lessons].map(([k, v]) => [k, { ...v }])),
-  cards: [...d.cards],
+  cards: new Map([...d.cards].map(([k, v]) => [k, { ...v }])),
   seq: d.seq,
 });
 
@@ -49,12 +50,12 @@ export function createMemoryProgressStore() {
     claims: new Map(),
     activity: new Map(),
     lessons: new Map(),
-    cards: [],
+    cards: new Map(),
     seq: 0,
   };
   let chain: Promise<unknown> = Promise.resolve();
   /** Linhas de log devolvidas pelas leituras do sync: prova que o custo nao cresce com o historico. */
-  const reads = { lessonEventsForDays: 0, goalEvents: 0 };
+  const reads = { lessonEventsForDays: 0, goalEvents: 0, reviewEvents: 0 };
 
   const toLesson = (e: MemEvent): StoredLessonEvent => {
     const p = JSON.parse(e.payloadJson) as {
@@ -166,6 +167,29 @@ export function createMemoryProgressStore() {
       reads.goalEvents += inWindow.length + baseline.length;
       return [...baseline, ...inWindow];
     },
+    async reviewCards(userId, cardIds) {
+      return cardIds.flatMap((id) => {
+        const r = d.cards.get(`${userId}|${id}`);
+        return r ? [{ ...r }] : [];
+      });
+    },
+    async reviewEventsForCards(userId, cardIds): Promise<StoredReviewEvent[]> {
+      const found = [...d.events.values()].filter(
+        (e) => e.userId === userId && e.type === 'review.graded' && cardIds.includes(e.subjectKey),
+      );
+      reads.reviewEvents += found.length;
+      return found.map((e) => ({
+        cardId: e.subjectKey,
+        grade: (JSON.parse(e.payloadJson) as { grade: number }).grade,
+        effectiveTs: e.effectiveTs.toISOString(),
+        deviceId: e.deviceId,
+        clientSeq: e.clientSeq,
+        serverSeq: e.serverSeq,
+      }));
+    },
+    async upsertReviewCards(userId, rows) {
+      for (const r of rows) d.cards.set(`${userId}|${r.cardId}`, { ...r });
+    },
     async dailyActivity(userId, dates) {
       return dates.flatMap((date) => {
         const r = d.activity.get(`${userId}|${date}`);
@@ -195,8 +219,10 @@ export function createMemoryProgressStore() {
     async saveState(userId, state) {
       d.states.set(userId, { ...state });
     },
-    async reviewDueCount(_userId, now) {
-      return d.cards.filter((c) => c.dueAt.getTime() <= now.getTime()).length;
+    async reviewDueCount(userId, now) {
+      return [...d.cards].filter(
+        ([k, c]) => k.startsWith(`${userId}|`) && c.dueAt.getTime() <= now.getTime(),
+      ).length;
     },
   });
 
@@ -219,9 +245,19 @@ export function createMemoryProgressStore() {
         history: (await t.dailyActivitySince(userId, historyFrom)).sort((a, b) =>
           a.date < b.date ? -1 : 1,
         ),
-        reviewCards: data.cards,
+        reviewCards: [...data.cards]
+          .filter(([k]) => k.startsWith(`${userId}|`))
+          .map(([, v]) => v)
+          .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime()),
         reviewDueCount: await t.reviewDueCount(userId, now),
       };
+    },
+    async dueCards(userId, now, limit) {
+      const due = [...data.cards]
+        .filter(([k, c]) => k.startsWith(`${userId}|`) && c.dueAt.getTime() <= now.getTime())
+        .map(([, c]) => c)
+        .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime() || (a.cardId < b.cardId ? -1 : 1));
+      return { cards: due.slice(0, limit).map((c) => ({ ...c })), dueCount: due.length };
     },
   };
 

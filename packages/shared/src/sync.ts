@@ -162,3 +162,22 @@ export const CurriculumResponseSchema = z.object({
   retiredLessons: z.array(RetiredLessonSchema),
 });
 export type CurriculumResponse = z.infer<typeof CurriculumResponseSchema>;
+
+// --- Revisao espacada (F1-10) --------------------------------------------------------------------
+
+export const REVIEW_DUE_DEFAULT_LIMIT = 20;
+export const REVIEW_DUE_MAX_LIMIT = 50;
+
+/** Query de `GET /v1/review/due`. */
+export const ReviewDueQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(REVIEW_DUE_MAX_LIMIT).default(REVIEW_DUE_DEFAULT_LIMIT),
+});
+export type ReviewDueQuery = z.infer<typeof ReviewDueQuerySchema>;
+
+/** Cartoes vencidos (`DUE_AT <= agora`) por vencimento mais antigo; `dueCount` e o total, nao so a pagina. */
+export const ReviewDueResponseSchema = z.object({
+  cards: z.array(ReviewCardEntrySchema),
+  dueCount: z.number().int().min(0),
+  serverTime: z.iso.datetime(),
+});
+export type ReviewDueResponse = z.infer<typeof ReviewDueResponseSchema>;

@@ -2,6 +2,8 @@ import {
   CurriculumResponseSchema,
   ProgressQuerySchema,
   ProgressResponseSchema,
+  ReviewDueQuerySchema,
+  ReviewDueResponseSchema,
   SYNC_MAX_BODY_BYTES,
   SyncRequestSchema,
   SyncResponseSchema,
@@ -71,6 +73,16 @@ export function progressRoutes(app: FastifyInstance, opts: ProgressRoutesOptions
     async (req) => {
       const query = ProgressQuerySchema.parse(req.query);
       return ProgressResponseSchema.parse(await progress.getProgress(req.authUser, query));
+    },
+  );
+
+  // Mesma credencial e mesmo teto por IP das leituras; `limit` 1..50 (padrao 20), ordem por DUE_AT.
+  app.get(
+    '/v1/review/due',
+    { config: perMinute(limits.readPerIpPerMin), preValidation: [opts.readGuard] },
+    async (req) => {
+      const query = ReviewDueQuerySchema.parse(req.query);
+      return ReviewDueResponseSchema.parse(await progress.reviewDue(req.authUser, query));
     },
   );
 

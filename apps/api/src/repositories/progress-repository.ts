@@ -15,6 +15,7 @@ import type {
   ReviewCardRow,
   StoredGoalEvent,
   StoredLessonEvent,
+  StoredReviewEvent,
 } from '../progress/types.js';
 
 const ts = (d: Date) => ({ val: d, type: oracledb.DB_TYPE_TIMESTAMP_TZ });
@@ -116,6 +117,26 @@ function toLessonEvent(r: EventDbRow): StoredLessonEvent {
     exercisesCorrect: p.exercisesCorrect,
   };
 }
+
+interface CardDbRow {
+  CARD_ID: string;
+  EASINESS: number;
+  INTERVAL_DAYS: number;
+  REPETITIONS: number;
+  DUE_AT: Date;
+  LAST_REVIEWED_AT: Date | null;
+}
+
+const CARD_COLUMNS = `CARD_ID, EASINESS, INTERVAL_DAYS, REPETITIONS, DUE_AT, LAST_REVIEWED_AT`;
+
+const toCard = (r: CardDbRow): ReviewCardRow => ({
+  cardId: r.CARD_ID,
+  easiness: r.EASINESS,
+  intervalDays: r.INTERVAL_DAYS,
+  repetitions: r.REPETITIONS,
+  dueAt: r.DUE_AT,
+  lastReviewedAt: r.LAST_REVIEWED_AT,
+});
 
 const MAX_PAYLOAD_BYTES = 4000;
 
@@ -343,6 +364,68 @@ function createTx(conn: Connection): ProgressTx {
       }));
     },
 
+    async reviewCards(userId, cardIds) {
+      if (cardIds.length === 0) return [];
+      const { sql, binds } = inList('k', cardIds);
+      const r = await conn.execute<CardDbRow>(
+        `SELECT ${CARD_COLUMNS} FROM REVIEW_CARDS WHERE USER_ID = :userId AND CARD_ID IN (${sql})`,
+        { userId: uuidToBuffer(userId), ...binds } as never,
+      );
+      return (r.rows ?? []).map(toCard);
+    },
+
+    async reviewEventsForCards(userId, cardIds): Promise<StoredReviewEvent[]> {
+      if (cardIds.length === 0) return [];
+      const { sql, binds } = inList('k', cardIds);
+      // Usa IX_PROGRESS_EVENTS_USER_SUBJ (USER_ID, SUBJECT_KEY, EFFECTIVE_TS): so os cartoes pedidos.
+      const r = await conn.execute<EventDbRow>(
+        `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
+          WHERE USER_ID = :userId AND SUBJECT_KEY IN (${sql}) AND EVENT_TYPE = 'review.graded'`,
+        { userId: uuidToBuffer(userId), ...binds } as never,
+      );
+      return (r.rows ?? []).map((row) => ({
+        cardId: (JSON.parse(row.PAYLOAD) as { cardId: string }).cardId,
+        grade: (JSON.parse(row.PAYLOAD) as { grade: number }).grade,
+        effectiveTs: row.EFFECTIVE_TS.toISOString(),
+        deviceId: hexToUuid(row.DEVICE_ID),
+        clientSeq: row.CLIENT_SEQ,
+        serverSeq: row.SERVER_SEQ,
+      }));
+    },
+
+    async upsertReviewCards(userId, rows) {
+      if (rows.length === 0) return;
+      await conn.executeMany(
+        `MERGE INTO REVIEW_CARDS t
+         USING (SELECT :userId AS USER_ID, :cardId AS CARD_ID FROM DUAL) s
+            ON (t.USER_ID = s.USER_ID AND t.CARD_ID = s.CARD_ID)
+          WHEN MATCHED THEN UPDATE SET t.EASINESS = :easiness, t.INTERVAL_DAYS = :intervalDays,
+               t.REPETITIONS = :repetitions, t.DUE_AT = :dueAt, t.LAST_REVIEWED_AT = :lastReviewedAt
+          WHEN NOT MATCHED THEN INSERT (USER_ID, CARD_ID, EASINESS, INTERVAL_DAYS, REPETITIONS, DUE_AT, LAST_REVIEWED_AT)
+               VALUES (s.USER_ID, s.CARD_ID, :easiness, :intervalDays, :repetitions, :dueAt, :lastReviewedAt)`,
+        rows.map((r) => ({
+          userId: uuidToBuffer(userId),
+          cardId: r.cardId,
+          easiness: r.easiness,
+          intervalDays: r.intervalDays,
+          repetitions: r.repetitions,
+          dueAt: r.dueAt,
+          lastReviewedAt: r.lastReviewedAt,
+        })),
+        {
+          bindDefs: {
+            userId: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
+            cardId: { type: oracledb.STRING, maxSize: 64 },
+            easiness: { type: oracledb.NUMBER },
+            intervalDays: { type: oracledb.NUMBER },
+            repetitions: { type: oracledb.NUMBER },
+            dueAt: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
+            lastReviewedAt: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
+          },
+        },
+      );
+    },
+
     async goalEvents(userId, fromDate): Promise<StoredGoalEvent[]> {
       const base = `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
           WHERE USER_ID = :userId AND SUBJECT_KEY = 'daily_goal' AND EVENT_TYPE = 'daily_goal.set'`;
@@ -537,15 +620,8 @@ export function createOracleProgressStore(db: Database): ProgressStore {
              FROM LESSON_PROGRESS WHERE USER_ID = :id ORDER BY LESSON_ID`,
           { id },
         );
-        const cards = await conn.execute<{
-          CARD_ID: string;
-          EASINESS: number;
-          INTERVAL_DAYS: number;
-          REPETITIONS: number;
-          DUE_AT: Date;
-          LAST_REVIEWED_AT: Date | null;
-        }>(
-          `SELECT CARD_ID, EASINESS, INTERVAL_DAYS, REPETITIONS, DUE_AT, LAST_REVIEWED_AT
+        const cards = await conn.execute<CardDbRow>(
+          `SELECT ${CARD_COLUMNS}
              FROM REVIEW_CARDS WHERE USER_ID = :id ORDER BY DUE_AT FETCH FIRST 500 ROWS ONLY`,
           { id },
         );
@@ -560,15 +636,23 @@ export function createOracleProgressStore(db: Database): ProgressStore {
             lastCompletedAt: r.LAST_COMPLETED_AT,
           })),
           history: await tx.dailyActivitySince(userId, historyFrom),
-          reviewCards: (cards.rows ?? []).map((r): ReviewCardRow => ({
-            cardId: r.CARD_ID,
-            easiness: r.EASINESS,
-            intervalDays: r.INTERVAL_DAYS,
-            repetitions: r.REPETITIONS,
-            dueAt: r.DUE_AT,
-            lastReviewedAt: r.LAST_REVIEWED_AT,
-          })),
+          reviewCards: (cards.rows ?? []).map(toCard),
           reviewDueCount: await tx.reviewDueCount(userId, now),
+        };
+      }),
+
+    dueCards: (userId, now, limit) =>
+      db.withConnection(async (conn) => {
+        const id = uuidToBuffer(userId);
+        // Faixa em IX_REVIEW_CARDS_USER_DUE (USER_ID, DUE_AT): ja sai ordenado por vencimento.
+        const cards = await conn.execute<CardDbRow>(
+          `SELECT ${CARD_COLUMNS} FROM REVIEW_CARDS
+            WHERE USER_ID = :id AND DUE_AT <= :now ORDER BY DUE_AT, CARD_ID FETCH FIRST :n ROWS ONLY`,
+          { id, now: ts(now), n: limit },
+        );
+        return {
+          cards: (cards.rows ?? []).map(toCard),
+          dueCount: await createTx(conn).reviewDueCount(userId, now),
         };
       }),
   };

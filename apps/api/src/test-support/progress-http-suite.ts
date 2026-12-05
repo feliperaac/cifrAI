@@ -11,6 +11,8 @@ const RIO = 'America/Rio_Branco';
 const DAY = 86_400_000;
 const HOST = 'app.test';
 
+let reviewSeq = 1000;
+
 export interface ProgressHarness {
   app: FastifyInstance;
   logs: () => string;
@@ -638,7 +640,7 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
           schemaVersion: 1,
           clientSeq: 2,
           clientTs: new Date().toISOString(),
-          payload: { cardId: 'em', grade: 4 },
+          payload: { cardId: 'chord.em', grade: 4 },
         },
         {
           ...base,
@@ -704,12 +706,14 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
           }),
           answered(u, { payload: { exerciseId: 'u01.l01', correct: true, responseMs: 1 } }),
           answered(u, { payload: { exerciseId: 'u09.l09.e01', correct: true, responseMs: 1 } }),
-          mk('review.graded', { cardId: 'em', grade: 6 }),
+          mk('review.graded', { cardId: 'chord.em', grade: 6 }),
           mk('review.graded', { cardId: 'Em Maior', grade: 3 }),
           mk('practice.self_reported', { durationSeconds: 0 }),
           mk('practice.self_reported', { durationSeconds: 20_000 }),
           mk('practice.self_reported', { durationSeconds: 60, xp: 9999 }),
-          mk('review.graded', { cardId: 'em', grade: 3 }, { schemaVersion: 2 }),
+          mk('review.graded', { cardId: 'chord.em', grade: 3 }, { schemaVersion: 2 }),
+          mk('review.graded', { cardId: 'em', grade: 3 }),
+          mk('review.graded', { cardId: 'chord.zz', grade: 3 }),
         ])
       ).json();
       expect(res.results.map((r: { code: string }) => r.code)).toEqual([
@@ -722,6 +726,8 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
         'INVALID_PAYLOAD',
         'INVALID_PAYLOAD',
         'UNSUPPORTED_SCHEMA_VERSION',
+        'UNKNOWN_CONTENT_REF',
+        'UNKNOWN_CONTENT_REF',
       ]);
       expect(res.state.xpTotal).toBe(0);
     });
@@ -834,6 +840,142 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
       expect(JSON.stringify(stolen.json())).not.toMatch(/OTHER|other|outro/);
       expect(h.logs()).toMatch(/"eventIdOwnedByOther":1/);
       expect(h.logs()).not.toContain(e.eventId);
+    });
+
+    const graded = (u: User, cardId: string, grade: number, at: Date, over: object = {}) => ({
+      eventId: randomUUID(),
+      type: 'review.graded',
+      schemaVersion: 1,
+      payload: { cardId, grade },
+      contentVersion: 'dev',
+      deviceId: u.deviceId,
+      clientSeq: (reviewSeq += 1),
+      clientTs: at.toISOString(),
+      clientTz: RIO,
+      ...over,
+    });
+
+    it('revisao espacada: SM-2 no sync, reviewDueCount no sync e no /progress, GET /v1/review/due', async () => {
+      const { h, now, advanceDays, register, sync, progress } = await create();
+      const u = await register();
+      const due = (query = '') =>
+        h.app.inject({ method: 'GET', url: `/v1/review/due${query}`, headers: u.bearer });
+
+      const first = await sync(u, [
+        graded(u, 'chord.em', 5, now()),
+        graded(u, 'chord.am', 2, now()),
+      ]);
+      expect(first.json().results.map((r: { status: string }) => r.status)).toEqual([
+        'accepted',
+        'accepted',
+      ]);
+      // nada vence agora: ambos vencem em 1 dia
+      expect(first.json().state.reviewDueCount).toBe(0);
+      expect((await due()).json()).toMatchObject({ cards: [], dueCount: 0 });
+
+      advanceDays(2);
+      const p = (await progress(u)).json();
+      expect(p.state.reviewDueCount).toBe(2);
+      const cards = Object.fromEntries(p.reviewCards.map((c: { cardId: string }) => [c.cardId, c]));
+      expect(cards['chord.em']).toMatchObject({ repetitions: 1, intervalDays: 1, easiness: 2.6 });
+      expect(cards['chord.am']).toMatchObject({ repetitions: 0, intervalDays: 1, easiness: 2.5 });
+
+      const list = (await due()).json();
+      expect(list.dueCount).toBe(2);
+      expect(list.cards).toHaveLength(2);
+      expect(list.cards[0].dueAt <= list.cards[1].dueAt).toBe(true);
+      expect((await due('?limit=1')).json()).toMatchObject({ dueCount: 2 });
+      expect((await due('?limit=1')).json().cards).toHaveLength(1);
+
+      // revisar de novo: em sobe para 6 dias e sai da lista; sync devolve a contagem nova
+      const again = await sync(u, [graded(u, 'chord.em', 4, now())]);
+      expect(again.json().state.reviewDueCount).toBe(1);
+      const after = (await due()).json();
+      expect(after.cards.map((c: { cardId: string }) => c.cardId)).toEqual(['chord.am']);
+    });
+
+    it('revisao: eventos fora de ordem e em lotes diferentes dao o mesmo cartao (replay local)', async () => {
+      const { register, sync, progress, now, advanceDays } = await create();
+      const a = await register();
+      const b = await register();
+      // o instante efetivo nunca fica antes da criacao da conta: avanca o relogio para caber 4 dias para tras
+      advanceDays(6);
+      const base = now().getTime();
+      const t = (days: number) => new Date(base + days * DAY);
+      const grades = [5, 4, 1, 5, 3];
+      const mk = (u: User, i: number, deviceId = u.deviceId) =>
+        graded(u, 'chord.g', grades[i]!, t(-4 + i), { clientSeq: i + 1, deviceId });
+      expect(
+        (
+          await sync(
+            a,
+            grades.map((_, i) => mk(a, i)),
+          )
+        ).statusCode,
+      ).toBe(200);
+      // b: ordem embaralhada, um aparelho por lote (o piso de tempo por aparelho nao altera os instantes)
+      for (const batch of [[3], [0, 4], [2], [1]]) {
+        const deviceId = randomUUID();
+        const res = await sync(
+          b,
+          batch.map((i) => mk(b, i, deviceId)),
+          { deviceId },
+        );
+        expect(res.json().results.every((r: { status: string }) => r.status === 'accepted')).toBe(
+          true,
+        );
+      }
+      const ca = (await progress(a)).json().reviewCards;
+      const cb = (await progress(b)).json().reviewCards;
+      expect(ca).toHaveLength(1);
+      expect(cb).toEqual(ca);
+    });
+
+    it('revisao: evento atrasado (LATE) conta para o SM-2; cartao fora do catalogo e rejeitado', async () => {
+      const { register, sync, progress, advanceDays, now } = await create();
+      const u = await register();
+      const t0 = now();
+      await sync(u, [graded(u, 'chord.d', 5, t0)]);
+      const earlier = new Date(t0.getTime() + 3 * DAY);
+      advanceDays(12);
+      const res = (
+        await sync(u, [graded(u, 'chord.d', 4, earlier), graded(u, 'chord.nao-existe', 5, earlier)])
+      ).json();
+      expect(res.results.map((r: { status: string }) => r.status)).toEqual([
+        'accepted',
+        'rejected',
+      ]);
+      expect(res.results[1].code).toBe('UNKNOWN_CONTENT_REF');
+      const cards = (await progress(u)).json().reviewCards;
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({
+        cardId: 'chord.d',
+        repetitions: 2,
+        intervalDays: 6,
+        easiness: 2.6,
+      });
+    });
+
+    it('GET /v1/review/due: exige sessao, limit fora de 1..50 e 400 e usuarios nao se misturam', async () => {
+      const { h, now, advanceDays, register, sync } = await create();
+      const u = await register();
+      const other = await register();
+      const get = (user: User | null, query = '') =>
+        h.app.inject({
+          method: 'GET',
+          url: `/v1/review/due${query}`,
+          headers: user ? user.bearer : {},
+        });
+      expect((await get(null)).statusCode).toBe(401);
+      expect((await get(u, '?limit=0')).statusCode).toBe(400);
+      expect((await get(u, '?limit=51')).statusCode).toBe(400);
+      expect((await get(u, '?limit=abc')).statusCode).toBe(400);
+      expect((await get(u, '?limit=50')).statusCode).toBe(200);
+      expect((await get(u, '?limit=0')).json().error.code).toBe('VALIDATION_ERROR');
+      await sync(u, [graded(u, 'chord.c', 5, now())]);
+      advanceDays(2);
+      expect((await get(u)).json().dueCount).toBe(1);
+      expect((await get(other)).json()).toMatchObject({ cards: [], dueCount: 0 });
     });
 
     it('ProgressQuery invalida: dias fora de 1..90 e fuso desconhecido viram 400', async () => {

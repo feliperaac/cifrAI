@@ -11,3 +11,5 @@ export * from './daily-goal.js';
 export * from './auth.js';
 export * from './derive.js';
 export * from './sync.js';
+export * from './sm2.js';
+export * from './review-cards.js';

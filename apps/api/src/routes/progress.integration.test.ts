@@ -338,6 +338,83 @@ describe.skipIf(!enabled)('rotas /v1/sync e /v1/progress (Oracle real)', () => {
       expect(Math.abs(serverNow() - claim!.claimedAt.getTime())).toBeLessThan(60_000);
     });
 
+    it('revisao no Oracle: REVIEW_CARDS projetado por replay local, dueCards ordenado e plano usa IX_REVIEW_CARDS_USER_DUE', async () => {
+      const { app, clock } = await make();
+      const u = await registerUser(app);
+      clock.offsetMs = 10 * 86_400_000;
+      const serverNow = () => Date.now() + clock.offsetMs;
+      const ago = (days: number) => new Date(serverNow() - days * 86_400_000).toISOString();
+      const send = (device: string, events: unknown[]) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/sync',
+          headers: u.bearer,
+          payload: { deviceId: device, sentAt: new Date(serverNow()).toISOString(), events },
+        });
+      const grade = (device: string, cardId: string, g: number, days: number, seq: number) =>
+        lesson(
+          device,
+          { type: 'review.graded', payload: { cardId, grade: g }, clientTs: ago(days) },
+          seq,
+        );
+      // chord.em chega fora de ordem em dois lotes (aparelhos distintos); chord.am vence antes
+      const d1 = randomUUID();
+      const d2 = randomUUID();
+      expect(
+        (await send(d1, [grade(d1, 'chord.em', 5, 1, 1), grade(d1, 'chord.am', 2, 5, 2)]))
+          .statusCode,
+      ).toBe(200);
+      expect((await send(d2, [grade(d2, 'chord.em', 1, 3, 1)])).statusCode).toBe(200);
+
+      const store = createOracleProgressStore(db);
+      const rows = await db.withConnection(async (conn) => {
+        const r = await conn.execute<{
+          CARD_ID: string;
+          EASINESS: number;
+          INTERVAL_DAYS: number;
+          REPETITIONS: number;
+        }>(
+          `SELECT CARD_ID, EASINESS, INTERVAL_DAYS, REPETITIONS FROM REVIEW_CARDS
+            WHERE USER_ID = :u ORDER BY CARD_ID`,
+          { u: uuidToBuffer(u.id) },
+        );
+        return r.rows!;
+      });
+      // chord.em em ordem canonica: 1 (erro) em -3d, depois 5 em -1d -> repeticao 1, facilidade 2,6
+      expect(rows).toEqual([
+        { CARD_ID: 'chord.am', EASINESS: 2.5, INTERVAL_DAYS: 1, REPETITIONS: 0 },
+        { CARD_ID: 'chord.em', EASINESS: 2.6, INTERVAL_DAYS: 1, REPETITIONS: 1 },
+      ]);
+      const due = await store.dueCards(u.id, new Date(serverNow()), 1);
+      expect(due.dueCount).toBe(2);
+      expect(due.cards.map((c) => c.cardId)).toEqual(['chord.am']);
+      const http = await app.inject({
+        method: 'GET',
+        url: '/v1/review/due?limit=50',
+        headers: u.bearer,
+      });
+      expect(http.statusCode).toBe(200);
+      expect(http.json().cards.map((c: { cardId: string }) => c.cardId)).toEqual([
+        'chord.am',
+        'chord.em',
+      ]);
+
+      // plano de execucao: faixa de indice por (USER_ID, DUE_AT), sem TABLE ACCESS FULL
+      const plan = await db.withConnection(async (conn) => {
+        await conn.execute(
+          `EXPLAIN PLAN FOR SELECT CARD_ID, DUE_AT FROM REVIEW_CARDS
+            WHERE USER_ID = :id AND DUE_AT <= :now ORDER BY DUE_AT FETCH FIRST :n ROWS ONLY`,
+          { id: uuidToBuffer(u.id), now: new Date(), n: 20 },
+        );
+        const r = await conn.execute<{ P: string }>(
+          `SELECT PLAN_TABLE_OUTPUT AS P FROM TABLE(DBMS_XPLAN.DISPLAY())`,
+        );
+        return r.rows!.map((x) => x.P).join('\n');
+      });
+      expect(plan).toContain('IX_REVIEW_CARDS_USER_DUE');
+      expect(plan).not.toContain('TABLE ACCESS FULL');
+    });
+
     it('ORA-00060 real (deadlock entre duas transacoes) vira 503 DB_BUSY; ORA-00001 de outra constraint nao e corrida de PK', async () => {
       const { app } = await make();
       const a = await registerUser(app);

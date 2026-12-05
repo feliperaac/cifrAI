@@ -11,20 +11,27 @@ import {
   currentGoal,
   deriveDay,
   eventSubjectKey,
+  extendCard,
   goalForDay,
+  isKnownReviewCardId,
   isPlausibleDuration,
   isValidTimeZone,
   lessonIdOfExercise,
   localDateOf,
   mergeLessonProgress,
+  replayCard,
   resolveEventTime,
   streakAsOf,
   summarizeStreak,
   type AuthUser,
+  type CardGradeEvent,
+  type CardState,
   type DerivationRules,
   type EventType,
   type AnyProgressEvent,
   type ProgressResponse,
+  type ReviewDueQuery,
+  type ReviewDueResponse,
   type SyncRequest,
   type SyncResponse,
   type SyncResult,
@@ -38,6 +45,7 @@ import type {
   ProgressStateRow,
   ProgressStore,
   ProgressTx,
+  ReviewCardRow,
   StoredLessonEvent,
 } from './types.js';
 
@@ -110,6 +118,15 @@ const hashEvent = (event: AnyProgressEvent): string =>
     )
     .digest('hex');
 
+const toReviewCardEntry = (c: ReviewCardRow) => ({
+  cardId: c.cardId,
+  easiness: c.easiness,
+  intervalDays: c.intervalDays,
+  repetitions: c.repetitions,
+  dueAt: c.dueAt.toISOString(),
+  lastReviewedAt: c.lastReviewedAt?.toISOString() ?? null,
+});
+
 const maxIso = (a: string, b: string) => (a > b ? a : b);
 
 /** Regras de negocio do sync e do progresso. Sem SQL: tudo passa pelo `ProgressStore`. */
@@ -153,8 +170,11 @@ export class ProgressService {
     if (event.deviceId.toLowerCase() !== requestDeviceId) return { code: 'DEVICE_MISMATCH' };
 
     // Referencia de conteudo: licao (ou a licao do exercicio) precisa existir, aposentada ou nao.
-    // Cartoes de revisao ainda nao tem catalogo (F1-10): so o formato e validado.
+    // Cartao de revisao: precisa estar no catalogo de cartoes (acordes do CHORD_CATALOG, ver review-cards.ts).
     let warning = false;
+    if (event.type === 'review.graded' && !isKnownReviewCardId(event.payload.cardId)) {
+      return { code: 'UNKNOWN_CONTENT_REF' };
+    }
     if (event.type === 'lesson.completed' || event.type === 'exercise.answered') {
       const lessonId =
         event.type === 'lesson.completed'
@@ -533,6 +553,8 @@ export class ProgressService {
       if (rows.length > 0) await tx.upsertLessonProgress(user.id, rows);
     }
 
+    await this.projectReviews(tx, user.id, accepted);
+
     const summary = streakChanged
       ? summarizeStreak(await tx.streakDays(user.id))
       : { current: state.streakCurrent, best: state.streakBest, lastDate: state.streakLastDate };
@@ -553,6 +575,89 @@ export class ProgressService {
       dailyGoalXp: goalSets.length > 0 ? currentGoal(goalEvents) : state.dailyGoalXp,
       rulesVersion: RULES_VERSION,
       stateVersion: state.stateVersion + 1,
+    };
+  }
+
+  /**
+   * Revisao espacada (ADR-0002 item 4). SM-2 depende da ordem, entao o cartao e sempre o resultado da dobra
+   * das notas em ordem canonica. Caminho rapido: notas novas todas POSTERIORES ao ultimo `lastReviewedAt` do
+   * cartao somam sobre a projecao gravada. Qualquer outro caso (fora de ordem, empate, cartao sem linha ou
+   * empate entre as novas) faz replay LOCALIZADO: so as notas daquele `(userId, cardId)` no log, que ja
+   * inclui as recem-inseridas e as LATE. Nunca relê o historico do usuario.
+   */
+  private async projectReviews(tx: ProgressTx, userId: string, accepted: Placed[]): Promise<void> {
+    const byCard = new Map<string, CardGradeEvent[]>();
+    for (const p of accepted) {
+      if (p.row.type !== 'review.graded') continue;
+      const grade = (p.event.payload as { grade: number }).grade;
+      const list = byCard.get(p.row.subjectKey) ?? [];
+      // serverSeq real so existe no banco; o placeholder 0 so e usado se nao houver empate (ver abaixo).
+      list.push({
+        grade,
+        effectiveTs: p.row.effectiveTs.toISOString(),
+        deviceId: p.row.deviceId,
+        clientSeq: p.row.clientSeq,
+        serverSeq: 0,
+      });
+      byCard.set(p.row.subjectKey, list);
+    }
+    if (byCard.size === 0) return;
+
+    const cardIds = [...byCard.keys()];
+    const current = new Map((await tx.reviewCards(userId, cardIds)).map((c) => [c.cardId, c]));
+    const toState = (row: ReviewCardRow | undefined): CardState | null =>
+      row && row.lastReviewedAt
+        ? {
+            easiness: row.easiness,
+            intervalDays: row.intervalDays,
+            repetitions: row.repetitions,
+            dueAt: row.dueAt.toISOString(),
+            lastReviewedAt: row.lastReviewedAt.toISOString(),
+          }
+        : null;
+    const hasTie = (events: CardGradeEvent[]) =>
+      new Set(events.map((e) => `${e.effectiveTs}|${e.deviceId}|${e.clientSeq}`)).size !==
+      events.length;
+
+    const results = new Map<string, CardState | null>();
+    const needReplay: string[] = [];
+    for (const [cardId, added] of byCard) {
+      const extended = hasTie(added) ? null : extendCard(toState(current.get(cardId)), added);
+      if (extended) results.set(cardId, extended);
+      else needReplay.push(cardId);
+    }
+    if (needReplay.length > 0) {
+      const log = new Map<string, CardGradeEvent[]>();
+      for (const e of await tx.reviewEventsForCards(userId, needReplay)) {
+        const key = e.cardId;
+        log.set(key, [...(log.get(key) ?? []), e]);
+      }
+      for (const cardId of needReplay) results.set(cardId, replayCard(log.get(cardId) ?? []));
+    }
+
+    const rows: ReviewCardRow[] = [];
+    for (const [cardId, card] of results) {
+      if (!card) continue;
+      rows.push({
+        cardId,
+        easiness: card.easiness,
+        intervalDays: card.intervalDays,
+        repetitions: card.repetitions,
+        dueAt: new Date(card.dueAt),
+        lastReviewedAt: new Date(card.lastReviewedAt),
+      });
+    }
+    await tx.upsertReviewCards(userId, rows);
+  }
+
+  /** `GET /v1/review/due`: cartoes vencidos agora, do mais atrasado ao menos. */
+  async reviewDue(user: AuthUser, query: ReviewDueQuery): Promise<ReviewDueResponse> {
+    const now = this.now();
+    const due = await this.deps.store.dueCards(user.id, now, query.limit);
+    return {
+      cards: due.cards.map(toReviewCardEntry),
+      dueCount: due.dueCount,
+      serverTime: now.toISOString(),
     };
   }
 
@@ -594,14 +699,7 @@ export class ProgressService {
         lastCompletedAt: l.lastCompletedAt?.toISOString() ?? null,
       })),
       history: snap.history,
-      reviewCards: snap.reviewCards.map((c) => ({
-        cardId: c.cardId,
-        easiness: c.easiness,
-        intervalDays: c.intervalDays,
-        repetitions: c.repetitions,
-        dueAt: c.dueAt.toISOString(),
-        lastReviewedAt: c.lastReviewedAt?.toISOString() ?? null,
-      })),
+      reviewCards: snap.reviewCards.map(toReviewCardEntry),
       serverTime: now.toISOString(),
     };
   }

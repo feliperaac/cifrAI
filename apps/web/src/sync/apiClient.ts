@@ -1,9 +1,13 @@
 import {
+  AuthSessionResponseSchema,
   CurriculumResponseSchema,
+  MeResponseSchema,
   ProgressResponseSchema,
   ReviewDueResponseSchema,
   SyncResponseSchema,
+  type AuthSessionResponse,
   type CurriculumResponse,
+  type MeResponse,
   type ProgressResponse,
   type ReviewDueResponse,
   type SyncRequest,
@@ -37,6 +41,17 @@ export interface ApiClient {
   progress(query?: { tz?: string; days?: number }): Promise<ProgressResponse>;
   reviewDue(limit?: number): Promise<ReviewDueResponse>;
   /** `null` quando o `etag` informado ainda vale (304). */
+  /** Conta (ADR-0004): navegador usa cookie `__Host-cifrai_sid` (HttpOnly), por isso `credentials: 'include'`. */
+  register(input: {
+    email: string;
+    password: string;
+    displayName?: string;
+  }): Promise<AuthSessionResponse>;
+  login(input: { email: string; password: string }): Promise<AuthSessionResponse>;
+  /** 204; idempotente no servidor. */
+  logout(): Promise<void>;
+  /** `ApiError` 401 = sem sessão válida. */
+  me(): Promise<MeResponse>;
   curriculum(etag?: string): Promise<{ data: CurriculumResponse; etag: string | null } | null>;
 }
 
@@ -86,6 +101,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     init: { method: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string> },
     schema: Parser<T>,
     allowNotModified = false,
+    credentials: RequestCredentials = 'same-origin',
   ): Promise<{ data: T; response: Response } | null> {
     const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     const headers: Record<string, string> = { accept: 'application/json', ...init.headers };
@@ -102,7 +118,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       response = await fetchImpl(`${baseUrl}${path}`, {
         method: init.method,
         headers,
-        credentials: 'same-origin',
+        credentials,
         signal: controller.signal,
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       });
@@ -123,6 +139,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         parseRetryAfter(response.headers.get('retry-after'), now()),
       );
     }
+    if (response.status === 204) return { data: undefined as T, response };
     let json: unknown;
     try {
       json = JSON.parse(text);
@@ -146,7 +163,26 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     return result.data;
   };
 
+  const authCall = async <T>(
+    path: string,
+    init: { method: 'GET' | 'POST'; body?: unknown },
+    schema: Parser<T>,
+  ): Promise<T> => {
+    const result = await call(path, init, schema, false, 'include');
+    if (result === null) throw new ApiError(0, 'BAD_RESPONSE', 'Resposta vazia.');
+    return result.data;
+  };
+  const noBody: Parser<undefined> = { safeParse: () => ({ success: true, data: undefined }) };
+
   return {
+    register: (input) =>
+      authCall('/v1/auth/register', { method: 'POST', body: input }, AuthSessionResponseSchema),
+    login: (input) =>
+      authCall('/v1/auth/login', { method: 'POST', body: input }, AuthSessionResponseSchema),
+    async logout() {
+      await authCall('/v1/auth/logout', { method: 'POST' }, noBody);
+    },
+    me: () => authCall('/v1/auth/me', { method: 'GET' }, MeResponseSchema),
     sync: (request) => required('/v1/sync', { method: 'POST', body: request }, SyncResponseSchema),
     progress(query = {}) {
       const params = new URLSearchParams();

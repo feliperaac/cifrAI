@@ -1580,3 +1580,41 @@ body {
     margin-top: auto;
   }
 }
+
+/* ---------- Conta (src/account) ---------- */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field__label {
+  font-weight: 700;
+}
+
+.field__control {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.field__input {
+  min-height: var(--space-tap);
+  min-width: 0;
+  flex: 1;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.field__input[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+
+.field__error {
+  margin: 0;
+  color: var(--color-danger);
+  font-weight: 700;
+}

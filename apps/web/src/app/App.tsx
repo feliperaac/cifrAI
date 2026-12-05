@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { Route, Routes } from 'react-router-dom';
+import { AuthPage } from '../account/AuthPage';
 import { AppLayout } from '../components/AppLayout';
 import LessonPage from '../pages/LessonPage';
 import NotFoundPage from '../pages/NotFoundPage';
@@ -20,6 +21,8 @@ export function App() {
         <Route index element={<PathPage />} />
         <Route path="afinador" element={<TunerPage />} />
         <Route path="perfil" element={<ProfilePage />} />
+        <Route path="entrar" element={<AuthPage flow="login" />} />
+        <Route path="cadastro" element={<AuthPage flow="register" />} />
         {ChordGalleryPage !== null && (
           <Route
             path="dev/acordes"

@@ -124,4 +124,29 @@ describe('cliente HTTP', () => {
     expect(await createApiClient({ fetchImpl }).reviewDue(5)).toEqual(body);
     expect((fetchImpl.mock.calls[0] as [string])[0]).toBe('/api/v1/review/due?limit=5');
   });
+
+  it('logout: POST com credentials include e 204 sem corpo', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    const api = createApiClient({ fetchImpl });
+    await expect(api.logout()).resolves.toBeUndefined();
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/auth/logout');
+    expect(init).toMatchObject({ method: 'POST', credentials: 'include' });
+  });
+
+  it('login: 401 vira ApiError com o código e me valida o contrato', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        json({ error: { code: 'INVALID_CREDENTIALS', message: 'x' } }, { status: 401 }),
+      )
+      .mockResolvedValueOnce(json({ user: { id: 'nao-e-usuario' } }));
+    const api = createApiClient({ fetchImpl });
+    await expect(api.login({ email: 'a@b.co', password: 'x' })).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_CREDENTIALS',
+    });
+    await expect(api.me()).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+    expect(fetchImpl.mock.calls[1]?.[1]).toMatchObject({ credentials: 'include' });
+  });
 });

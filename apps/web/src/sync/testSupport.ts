@@ -111,6 +111,10 @@ export function fakeApi(
     reviewDue: () =>
       Promise.resolve({ cards: [], dueCount: 0, serverTime: '2026-11-15T15:00:00.000Z' }),
     curriculum: () => Promise.resolve(null),
+    register: () => Promise.reject(new Error('fakeApi: register não configurado')),
+    login: () => Promise.reject(new Error('fakeApi: login não configurado')),
+    logout: () => Promise.resolve(),
+    me: () => Promise.reject(new Error('fakeApi: me não configurado')),
   };
   return api;
 }

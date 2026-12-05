@@ -1,3 +1,4 @@
+import { AccountCard } from '../account/AccountCard';
 import { PlaceholderPage } from '../components/PlaceholderPage';
 import { FeedbackSoundsToggle } from '../components/FeedbackSoundsToggle';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
@@ -11,6 +12,7 @@ export default function ProfilePage() {
   return (
     <PlaceholderPage title={t('profile.title')} description={t('profile.description')}>
       <ProgressSummary variant="full" />
+      <AccountCard />
       <SyncIndicator />
       <WeekCalendar />
       <GoalPicker />

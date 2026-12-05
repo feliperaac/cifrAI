@@ -1,0 +1,369 @@
+import { act, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  MicError,
+  TunerTracker,
+  type MicErrorCode,
+  type PitchSourceHandlers,
+} from '../audio/tuner';
+import type { ReferenceToneControls } from '../audio/tuner/useReferenceTone';
+import { t } from '../i18n';
+import { TunerScreen } from './TunerScreen';
+import type { TunerEngine } from './useTuner';
+
+interface FakeSource {
+  handlers: PitchSourceHandlers | null;
+  running: boolean;
+  start: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+}
+
+function makeEngine(failWith?: MicErrorCode) {
+  const sources: FakeSource[] = [];
+  const trackers: TunerTracker[] = [];
+  const engine: TunerEngine = {
+    createSource: () => {
+      const source: FakeSource = {
+        handlers: null,
+        running: false,
+        start: vi.fn(async (h: PitchSourceHandlers) => {
+          if (failWith) throw new MicError(failWith);
+          source.handlers = h;
+          source.running = true;
+        }),
+        stop: vi.fn(async () => {
+          source.running = false;
+        }),
+      };
+      sources.push(source);
+      return source as unknown as ReturnType<TunerEngine['createSource']>;
+    },
+    createTracker: (target, config) => {
+      const tr = new TunerTracker({ target, ...(config ?? {}) });
+      trackers.push(tr);
+      return tr;
+    },
+    isMicError: (e) => (e instanceof MicError ? e.code : null),
+  };
+  return { engine, sources, trackers };
+}
+
+const makeTone = (): ReferenceToneControls => ({
+  playingString: null,
+  playingInstrument: null,
+  error: null,
+  playString: vi.fn(),
+  stop: vi.fn(),
+});
+
+function setup(failWith?: MicErrorCode, tone = makeTone()) {
+  const fake = makeEngine(failWith);
+  const view = render(
+    <TunerScreen
+      tunerOptions={{ loadEngine: () => Promise.resolve(fake.engine) }}
+      useReferenceTone={() => tone}
+    />,
+  );
+  return { ...fake, tone, ...view };
+}
+
+const feed = (source: FakeSource, hz: number | null, times = 6) => {
+  act(() => {
+    for (let i = 0; i < times; i += 1) {
+      source.handlers?.onReading(hz === null ? null : { frequency: hz, clarity: 0.99 }, 1);
+    }
+  });
+};
+
+afterEach(() => vi.useRealTimers());
+
+describe('TunerScreen', () => {
+  it('começa em repouso, com aviso de privacidade e sem pedir microfone', () => {
+    const { sources } = setup();
+    expect(screen.getByRole('heading', { level: 1, name: t('tuner.title') })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: t('tuner.start') })).toBeInTheDocument();
+    expect(screen.getByText(t('tuner.privacy'))).toBeInTheDocument();
+    expect(sources).toHaveLength(0);
+  });
+
+  it('liga no clique, mostra repouso e depois a leitura de uma corda afinada', async () => {
+    const user = userEvent.setup();
+    const { sources, tone } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    expect(tone.stop).toHaveBeenCalled();
+    expect(await screen.findByText(t('tuner.rest'))).toBeInTheDocument();
+    feed(sources[0]!, 82.41);
+    expect(screen.getByText(t('tuner.inTune'))).toBeInTheDocument();
+    expect(screen.getByText('Mi')).toBeInTheDocument();
+    expect(screen.getByText('Corda 6: Mi grave')).toBeInTheDocument();
+    expect(screen.getByText(/82,4 Hz/)).toBeInTheDocument();
+  });
+
+  it('indica afinação baixa e alta com texto', async () => {
+    const user = userEvent.setup();
+    const { sources } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    feed(sources[0]!, 82.41 * 2 ** (-20 / 1200));
+    expect(screen.getByText(t('tuner.low'))).toBeInTheDocument();
+    feed(sources[0]!, 82.41 * 2 ** (30 / 1200), 12);
+    expect(screen.getByText(t('tuner.high'))).toBeInTheDocument();
+  });
+
+  it('volta ao repouso quando o silêncio persiste', async () => {
+    const user = userEvent.setup();
+    const { sources } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    feed(sources[0]!, 82.41);
+    feed(sources[0]!, null, 8);
+    expect(screen.getByText(t('tuner.rest'))).toBeInTheDocument();
+  });
+
+  it.each([
+    ['permission-denied', 'tuner.error.permission-denied'],
+    ['no-device', 'tuner.error.no-device'],
+    ['insecure-context', 'tuner.error.insecure-context'],
+    ['device-busy', 'tuner.error.device-busy'],
+    ['unsupported', 'tuner.error.unsupported'],
+    ['failed', 'tuner.error.failed'],
+  ] as const)('mostra mensagem clara para %s', async (code, key) => {
+    const user = userEvent.setup();
+    setup(code);
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(t(key))).toBeInTheDocument();
+    expect(within(alert).getByRole('button', { name: t('ui.retry') })).toBeInTheDocument();
+  });
+
+  it('troca de corda marca aria-pressed e reinicia a leitura no tracker', async () => {
+    const user = userEvent.setup();
+    const { trackers } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    const group = screen.getByRole('group', { name: t('tuner.target.label') });
+    const auto = within(group).getByRole('button', { name: t('tuner.target.auto') });
+    expect(auto).toHaveAttribute('aria-pressed', 'true');
+    const spy = vi.spyOn(trackers[0]!, 'setTarget');
+    const la = within(group).getByRole('button', { name: '5ª Lá' });
+    await user.click(la);
+    expect(spy).toHaveBeenCalledWith(5);
+    expect(la).toHaveAttribute('aria-pressed', 'true');
+    expect(auto).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('desligar libera o microfone', async () => {
+    const user = userEvent.setup();
+    const { sources } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await user.click(await screen.findByRole('button', { name: t('tuner.stop') }));
+    expect(sources[0]!.stop).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: t('tuner.start') })).toBeInTheDocument();
+  });
+
+  it('para o microfone ao desmontar e quando a aba fica oculta', async () => {
+    const user = userEvent.setup();
+    const { sources, unmount } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(sources[0]!.stop).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    unmount();
+    expect(sources[1]!.stop).toHaveBeenCalled();
+  });
+
+  it('botões de tom tocam a corda e ficam bloqueados com o microfone ligado', async () => {
+    const user = userEvent.setup();
+    const { tone } = setup();
+    const toneGroup = screen.getByRole('group', { name: t('tuner.target.label') });
+    await user.click(within(toneGroup).getByRole('button', { name: 'Ouvir Mi grave' }));
+    expect(tone.playString).toHaveBeenCalledWith(6, 'guitar');
+
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    const blocked = within(toneGroup).getByRole('button', { name: 'Ouvir Lá' });
+    expect(blocked).toHaveAttribute('aria-disabled', 'true');
+    await user.click(blocked);
+    expect(tone.playString).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(t('tuner.tone.micOn'))).toBeInTheDocument();
+  });
+
+  it('marca a corda do tom que está tocando', () => {
+    setup(undefined, { ...makeTone(), playingString: 3, playingInstrument: 'guitar' });
+    const toneGroup = screen.getByRole('group', { name: t('tuner.target.label') });
+    expect(within(toneGroup).getByRole('button', { name: 'Ouvir Sol' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
+  it('só anuncia mudanças relevantes na região aria-live', async () => {
+    const user = userEvent.setup();
+    const { sources } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    vi.useFakeTimers();
+    const live = screen.getAllByRole('status')[0]!;
+    feed(sources[0]!, 82.41);
+    feed(sources[0]!, 82.5, 3);
+    expect(live).toBeEmptyDOMElement();
+    act(() => {
+      vi.advanceTimersByTime(900);
+    });
+    expect(live).toHaveTextContent('Mi grave afinada.');
+  });
+
+  describe('headstock', () => {
+    const knob = (n: number) =>
+      document.querySelector<SVGGElement>(`g[data-string="${n}"] .hs-knob`)!;
+
+    it('mostra as 6 tarraxas (3+3) com número e nome, e o SVG é decorativo', () => {
+      setup();
+      const svg = document.querySelector('.headstock__svg')!;
+      expect(svg).toHaveAttribute('aria-hidden', 'true');
+      const group = screen.getByRole('group', { name: t('tuner.target.label') });
+      for (const n of [1, 2, 3, 4, 5, 6]) {
+        expect(within(group).getByRole('button', { name: new RegExp(`^${n}ª `) })).toBeVisible();
+      }
+      expect(document.querySelectorAll('.hs-knob')).toHaveLength(6);
+      expect(screen.getByText('Mi agudo')).toBeInTheDocument();
+    });
+
+    it('corda baixa: tarraxa gira para apertar com rótulo Aperte (esquerda anti-horário)', async () => {
+      const user = userEvent.setup();
+      const { sources } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      feed(sources[0]!, 82.41 * 2 ** (-20 / 1200));
+      expect(knob(6)).toHaveAttribute('data-turn', 'tighten');
+      expect(knob(6)).toHaveAttribute('data-spin', 'ccw');
+      expect(knob(1)).toHaveAttribute('data-turn', 'none');
+      expect(document.querySelector('.hs-pill')).toHaveTextContent(t('tuner.turn.tighten'));
+      expect(document.querySelector('.headstock')).toHaveAttribute('data-motion', 'full');
+    });
+
+    it('corda alta: afrouxa, no sentido contrário; lado direito inverte', async () => {
+      const user = userEvent.setup();
+      const { sources } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      feed(sources[0]!, 82.41 * 2 ** (30 / 1200));
+      expect(knob(6)).toHaveAttribute('data-turn', 'loosen');
+      expect(knob(6)).toHaveAttribute('data-spin', 'cw');
+      expect(document.querySelector('.hs-pill')).toHaveTextContent(t('tuner.turn.loosen'));
+      feed(sources[0]!, null, 8);
+      feed(sources[0]!, 329.63 * 2 ** (-30 / 1200), 12);
+      expect(knob(1)).toHaveAttribute('data-turn', 'tighten');
+      expect(knob(1)).toHaveAttribute('data-spin', 'cw');
+    });
+
+    it('afinada: tarraxa parada com destaque Afinada!', async () => {
+      const user = userEvent.setup();
+      const { sources } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      feed(sources[0]!, 110);
+      expect(knob(5)).toHaveAttribute('data-turn', 'inTune');
+      expect(knob(5)).toHaveAttribute('data-spin', 'none');
+      expect(knob(5)).toHaveAttribute('data-detected', 'true');
+      expect(document.querySelector('.hs-pill')).toHaveTextContent(t('tuner.inTune'));
+    });
+
+    it('respeita prefers-reduced-motion: estático, mas com seta e texto', async () => {
+      const original = window.matchMedia;
+      window.matchMedia = ((q: string) => ({
+        matches: q.includes('reduce'),
+        media: q,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })) as unknown as typeof window.matchMedia;
+      try {
+        const user = userEvent.setup();
+        const { sources } = setup();
+        await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+        await screen.findByText(t('tuner.rest'));
+        feed(sources[0]!, 82.41 * 2 ** (-20 / 1200));
+        expect(document.querySelector('.headstock')).toHaveAttribute('data-motion', 'reduced');
+        expect(document.querySelector('.hs-arc')).toBeInTheDocument();
+        expect(screen.getByText(t('tuner.low'))).toBeInTheDocument();
+        expect(document.querySelector('.hs-pill')).toHaveTextContent(t('tuner.turn.tighten'));
+      } finally {
+        window.matchMedia = original;
+      }
+    });
+
+    it('seleciona a corda pelo teclado (Enter) e volta ao Automático', async () => {
+      const user = userEvent.setup();
+      const { trackers } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      const spy = vi.spyOn(trackers[0]!, 'setTarget');
+      const sol = screen.getByRole('button', { name: '3ª Sol' });
+      sol.focus();
+      await user.keyboard('{Enter}');
+      expect(spy).toHaveBeenCalledWith(3);
+      expect(sol).toHaveAttribute('aria-pressed', 'true');
+      await user.click(screen.getByRole('button', { name: t('tuner.target.auto') }));
+      expect(sol).toHaveAttribute('aria-pressed', 'false');
+    });
+  });
+
+  describe('contrabaixo', () => {
+    it('não mostra a dica no violão; no baixo mostra a dica fixa e 4 tarraxas (2+2)', async () => {
+      const user = userEvent.setup();
+      setup();
+      expect(screen.queryByText(t('tuner.bass.tip'))).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: t('tuner.instrument.guitar') })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      expect(screen.getByText(t('tuner.bass.tip'))).toBeInTheDocument();
+      expect(document.querySelectorAll('.hs-knob')).toHaveLength(4);
+      expect(screen.getByRole('button', { name: '4ª Mi' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Ouvir Sol' })).toBeInTheDocument();
+    });
+
+    it('toggle da 12ª casa liga/desliga e o tom do baixo usa o instrumento', async () => {
+      const user = userEvent.setup();
+      const { tone } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      const toggle = screen.getByRole('switch', { name: t('tuner.bass.fret12') });
+      expect(toggle).toHaveAttribute('aria-checked', 'true');
+      await user.click(toggle);
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+      expect(screen.getByText(t('tuner.bass.fret12.off'))).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Ouvir Lá' }));
+      expect(tone.playString).toHaveBeenCalledWith(3, 'bass');
+    });
+
+    it('afina o baixo na 12ª casa (E1 uma oitava acima = 82,41 Hz) na corda 4', async () => {
+      const user = userEvent.setup();
+      const { sources } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      feed(sources[0]!, 82.41);
+      expect(screen.getByText('Corda 4: Mi')).toBeInTheDocument();
+      expect(screen.getByText(t('tuner.inTune'), { selector: 'p' })).toBeInTheDocument();
+    });
+
+    it('trocar de instrumento com o microfone ligado recria a fonte com a nova faixa', async () => {
+      const user = userEvent.setup();
+      const { sources } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      await vi.waitFor(() => expect(sources).toHaveLength(2));
+      expect(sources[0]!.stop).toHaveBeenCalled();
+    });
+  });
+});

@@ -1,7 +1,8 @@
 import type { ChordFrets } from './chordNotes';
 import { chordToNotes, type ChordNote } from './chordNotes';
-import type { ArpeggioOptions, AudioEngine, StrumOptions } from './engine';
+import type { ArpeggioOptions, AudioEngine, NoteOptions, StrumOptions } from './engine';
 import { DEFAULT_SYNTH, STRING_VOICES, synthesizePluck } from './karplusStrong';
+import { enhanceLowEnd, LOW_END_VOICE } from './lowEnd';
 
 const LEAD_S = 0.02;
 const STOP_FADE_S = 0.06;
@@ -59,6 +60,43 @@ class WebAudioEngine implements AudioEngine {
     buffer.copyToChannel(samples, 0);
     this.cache.set(key, buffer);
     return buffer;
+  }
+
+  private noteBuffer(frequency: number, lowEnd: boolean): AudioBuffer {
+    const key = `note:${frequency.toFixed(4)}:${lowEnd ? 'low' : 'std'}`;
+    const cached = this.cache.get(key);
+    if (cached !== undefined) return cached;
+    const voice = lowEnd ? LOW_END_VOICE : (STRING_VOICES[0] ?? LOW_END_VOICE);
+    const samples = synthesizePluck(frequency, this.ctx.sampleRate, voice, {
+      ...DEFAULT_SYNTH,
+      duration: lowEnd ? 4 : DEFAULT_SYNTH.duration,
+    });
+    if (lowEnd) enhanceLowEnd(samples);
+    const buffer = this.ctx.createBuffer(1, samples.length, this.ctx.sampleRate);
+    buffer.copyToChannel(samples, 0);
+    this.cache.set(key, buffer);
+    return buffer;
+  }
+
+  playNote(frequency: number, options: NoteOptions = {}): number {
+    this.stop();
+    const base = this.ctx.currentTime + LEAD_S;
+    const velocity = Math.min(1, Math.max(0, options.velocity ?? 0.9));
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.noteBuffer(frequency, options.lowEnd ?? false);
+    const gain = this.ctx.createGain();
+    gain.gain.value = NOTE_GAIN * velocity;
+    source.connect(gain);
+    gain.connect(this.master);
+    const voice: Voice = { source, gain };
+    this.voices.add(voice);
+    source.onended = () => {
+      this.voices.delete(voice);
+      source.disconnect();
+      gain.disconnect();
+    };
+    source.start(base);
+    return base;
   }
 
   private schedule(notes: ChordNote[], gapsMs: number[], velocities: number[]): number {

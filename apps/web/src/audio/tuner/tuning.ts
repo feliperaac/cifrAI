@@ -35,6 +35,59 @@ export const STANDARD_STRINGS: readonly GuitarString[] = [40, 45, 50, 55, 59, 64
   }),
 );
 
+export type InstrumentId = 'guitar' | 'bass';
+
+export interface Instrument {
+  id: InstrumentId;
+  /** Cordas da mais grave (index 0) à mais aguda; `number` segue a numeração do instrumento. */
+  strings: readonly GuitarString[];
+  /** Faixa do detector para as cordas SOLTAS (Hz). Ver `detectionRange`. */
+  minFrequency: number;
+  maxFrequency: number;
+}
+
+const buildStrings = (midis: readonly number[]): GuitarString[] =>
+  midis.map((midi, index) => ({
+    number: midis.length - index,
+    index,
+    note: noteName(midi),
+    midi,
+    frequency: midiToFrequency(midi),
+  }));
+
+/**
+ * Instrumentos suportados (afinação padrão, A4 = 440).
+ * - guitar: E2 A2 D3 G3 B3 E4 (6ª..1ª); faixa 70..1000 Hz (igual ao padrão do detector).
+ * - bass: E1 A1 D2 G2 (4ª..1ª) = 41,20 55,00 73,42 98,00 Hz; detector a partir de 33 Hz.
+ */
+export const INSTRUMENTS: Readonly<Record<InstrumentId, Instrument>> = {
+  guitar: { id: 'guitar', strings: STANDARD_STRINGS, minFrequency: 70, maxFrequency: 1000 },
+  bass: {
+    id: 'bass',
+    strings: buildStrings([28, 33, 38, 43]),
+    minFrequency: 33,
+    maxFrequency: 600,
+  },
+};
+
+export const BASS_STRINGS: readonly GuitarString[] = INSTRUMENTS.bass.strings;
+
+/** 'open' = corda solta; 'twelfth' = corda pressionada na 12ª casa (soa 1 oitava acima, alvo = 2x). */
+export type FretMode = 'open' | 'twelfth';
+export const fretMultiplier = (fret: FretMode): number => (fret === 'twelfth' ? 2 : 1);
+
+/**
+ * Faixa de detecção para um instrumento e modo de casa: a do instrumento escalada pelo
+ * multiplicador (baixo, 12ª casa: 66..1200 Hz). O limite grave do violão fica em 70 Hz (aberta).
+ */
+export function detectionRange(
+  instrument: Instrument,
+  fret: FretMode = 'open',
+): { minFrequency: number; maxFrequency: number } {
+  const m = fretMultiplier(fret);
+  return { minFrequency: instrument.minFrequency * m, maxFrequency: instrument.maxFrequency * m };
+}
+
 export interface NearestNote {
   note: string;
   midi: number;
@@ -50,11 +103,16 @@ export function nearestNote(frequency: number, a4 = A4_HZ): NearestNote {
 }
 
 /** Corda mais próxima em cents; `null` se estiver além de `maxCents` de todas (ruído/outra nota). */
-export function nearestString(frequency: number, maxCents = 300): GuitarString | null {
+export function nearestString(
+  frequency: number,
+  maxCents = 300,
+  strings: readonly GuitarString[] = STANDARD_STRINGS,
+  multiplier = 1,
+): GuitarString | null {
   let best: GuitarString | null = null;
   let bestDistance = Infinity;
-  for (const s of STANDARD_STRINGS) {
-    const d = Math.abs(centsBetween(frequency, s.frequency));
+  for (const s of strings) {
+    const d = Math.abs(centsBetween(frequency, s.frequency * multiplier));
     if (d < bestDistance) {
       best = s;
       bestDistance = d;
@@ -86,11 +144,17 @@ export interface TunerState {
   inTune: boolean;
   /** Leitura estava uma oitava fora da corda manual e foi dobrada. */
   octaveFolded: boolean;
+  /** Frequência-alvo efetiva (corda solta x multiplicador da casa), Hz; null sem corda alvo. */
+  targetFrequency: number | null;
 }
 
 export interface TrackerOptions {
-  /** 'auto' ou número da corda (1..6). */
+  /** 'auto' ou número da corda (1..6 violão; 1..4 baixo). */
   target?: 'auto' | number;
+  /** Instrumento (padrão: violão). Auto escolhe a corda mais próxima DESTE instrumento. */
+  instrument?: InstrumentId;
+  /** 'open' (padrão) ou 'twelfth': alvo = 2x a corda solta; cents são medidos contra ele. */
+  fret?: FretMode;
   toleranceCents?: number;
   /** Leituras na mediana. */
   window?: number;
@@ -117,6 +181,8 @@ export class TunerTracker {
   constructor(options: TrackerOptions = {}) {
     this.opts = {
       target: 'auto',
+      instrument: 'guitar',
+      fret: 'open',
       toleranceCents: DEFAULT_TOLERANCE_CENTS,
       window: 5,
       releaseAfter: 6,
@@ -128,6 +194,14 @@ export class TunerTracker {
 
   setTarget(target: 'auto' | number): void {
     this.opts.target = target;
+    this.reset();
+  }
+
+  /** Troca instrumento e/ou modo de casa (zera o histórico). A corda manual volta para 'auto'. */
+  configure(config: { instrument?: InstrumentId; fret?: FretMode }): void {
+    if (config.instrument !== undefined) this.opts.instrument = config.instrument;
+    if (config.fret !== undefined) this.opts.fret = config.fret;
+    this.opts.target = 'auto';
     this.reset();
   }
 
@@ -171,15 +245,21 @@ export class TunerTracker {
 
   private evaluate(frequency: number): TunerState {
     const { target } = this.opts;
+    const strings = INSTRUMENTS[this.opts.instrument].strings;
+    const multiplier = fretMultiplier(this.opts.fret);
     let string: GuitarString | null;
     let cents: number;
     let octaveFolded = false;
     if (target === 'auto') {
-      string = nearestString(frequency);
-      cents = string ? centsBetween(frequency, string.frequency) : nearestNote(frequency).cents;
+      string = nearestString(frequency, 300, strings, multiplier);
+      cents = string
+        ? centsBetween(frequency, string.frequency * multiplier)
+        : nearestNote(frequency).cents;
     } else {
-      string = STANDARD_STRINGS.find((s) => s.number === target) ?? null;
-      const raw = string ? centsBetween(frequency, string.frequency) : nearestNote(frequency).cents;
+      string = strings.find((s) => s.number === target) ?? null;
+      const raw = string
+        ? centsBetween(frequency, string.frequency * multiplier)
+        : nearestNote(frequency).cents;
       const folded = foldOctave(raw);
       cents = folded.cents;
       octaveFolded = folded.folded;
@@ -194,6 +274,7 @@ export class TunerTracker {
       cents,
       inTune,
       octaveFolded,
+      targetFrequency: string ? string.frequency * multiplier : null,
     };
   }
 }

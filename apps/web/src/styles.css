@@ -218,6 +218,8 @@ body {
 
 .app-nav {
   position: fixed;
+  /* Acima do conteudo posicionado/animado das telas (ex.: tarraxas do afinador) e abaixo dos dialogos (50). */
+  z-index: 20;
   inset-inline: 0;
   bottom: 0;
   max-width: var(--column-w);
@@ -1052,4 +1054,428 @@ body {
 .lesson-footer[data-feedback] [role='status'] > div,
 .dialog {
   animation: rise 180ms var(--ease-out);
+}
+
+/* ---------- Afinador (src/tuner) ---------- */
+.tuner-panel {
+  min-height: 21rem;
+}
+
+.tuner-readout {
+  display: flex;
+  min-height: 9rem;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  text-align: center;
+}
+
+.tuner-note {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 4rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.tuner-readout[data-in-tune='true'] .tuner-note {
+  color: var(--color-success);
+}
+
+.tuner-numbers {
+  font-variant-numeric: tabular-nums;
+}
+
+.tuner-rest {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.tuner-meter {
+  position: relative;
+  height: 3.5rem;
+  margin-bottom: var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.tuner-meter__zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--color-success) 28%, transparent);
+  border-inline: 2px solid var(--color-success);
+}
+
+.tuner-meter__tick {
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 0.75rem;
+  background: var(--color-border);
+}
+
+.tuner-meter__tick[data-major='true'] {
+  height: 1.25rem;
+  background: var(--color-text);
+}
+
+.tuner-meter__needle {
+  position: absolute;
+  top: -0.375rem;
+  bottom: -0.375rem;
+  width: 6px;
+  margin-left: -3px;
+  border-radius: 3px;
+  background: var(--color-primary);
+  outline: 2px solid var(--color-bg);
+  transition: left 140ms var(--ease-out);
+}
+
+.tuner-meter[data-in-tune='true'] .tuner-meter__needle {
+  background: var(--color-success);
+}
+
+.tuner-meter__end {
+  position: absolute;
+  top: 100%;
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.tuner-meter__end--flat {
+  left: 0;
+}
+
+.tuner-meter__end--sharp {
+  right: 0;
+}
+
+.tuner-verdict {
+  display: flex;
+  min-height: 2rem;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.tuner-verdict[data-direction='inTune'] {
+  color: var(--color-success);
+}
+
+.tuner-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+  gap: var(--space-2);
+}
+
+.tuner-chip {
+  min-height: var(--space-tap);
+  cursor: pointer;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.tuner-chip[aria-pressed='true'] {
+  border-color: var(--color-text);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  box-shadow: var(--shadow-press);
+}
+
+.tuner-chip[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.tuner-chip[aria-pressed='true']::before {
+  content: '✓ ';
+}
+
+/* ---------- Afinador: instrumento, dica do baixo e headstock ---------- */
+.tuner-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.tuner-bass-tip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border: var(--border-width) solid var(--color-text);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-accent) 22%, var(--color-raised));
+  padding: var(--space-3);
+}
+
+.tuner-switch {
+  display: flex;
+  min-height: var(--space-tap);
+  cursor: pointer;
+  align-items: center;
+  gap: var(--space-3);
+  border: 0;
+  background: none;
+  padding: 0;
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--color-text);
+  text-align: left;
+}
+
+.tuner-switch__track {
+  position: relative;
+  flex: none;
+  width: 3.25rem;
+  height: 1.75rem;
+  border: var(--border-width) solid var(--color-text);
+  border-radius: var(--radius-pill);
+  background: var(--color-raised);
+}
+
+.tuner-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  background: var(--color-text);
+  transition: transform 160ms var(--ease-out);
+}
+
+.tuner-switch[aria-checked='true'] .tuner-switch__track {
+  background: var(--color-accent);
+}
+
+.tuner-switch[aria-checked='true'] .tuner-switch__thumb {
+  transform: translateX(1.5rem);
+}
+
+.headstock {
+  position: relative;
+  width: 100%;
+  max-width: 24rem;
+  margin-inline: auto;
+  aspect-ratio: 360 / 380;
+  --hs-ok: var(--color-success);
+  --hs-warn: var(--color-primary);
+}
+
+.headstock__svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.hs-body {
+  fill: color-mix(in srgb, var(--color-primary) 16%, var(--color-surface));
+  stroke: var(--color-text);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.hs-inlay {
+  fill: var(--color-accent);
+  stroke: var(--color-text);
+  stroke-width: 2;
+}
+
+.hs-nut {
+  fill: var(--color-text);
+}
+
+.hs-fret {
+  stroke: var(--color-border);
+  stroke-width: 2;
+}
+
+.hs-string {
+  stroke: var(--color-text-muted);
+  stroke-width: 1.6;
+}
+
+.hs-shaft {
+  stroke: var(--color-text);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.hs-post {
+  fill: var(--color-accent);
+  stroke: var(--color-text);
+  stroke-width: 2;
+}
+
+.hs-knob__ring {
+  fill: var(--color-raised);
+  stroke: var(--color-text);
+  stroke-width: 2.5;
+}
+
+.hs-rotor rect {
+  fill: var(--color-accent);
+  stroke: var(--color-text);
+  stroke-width: 2;
+}
+
+.hs-rotor circle {
+  fill: var(--color-text);
+}
+
+.hs-rotor {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.hs-knob[data-detected='true'] .hs-knob__ring {
+  stroke: var(--hs-warn);
+  stroke-width: 5;
+}
+
+.hs-knob[data-turn='inTune'] .hs-knob__ring {
+  stroke: var(--hs-ok);
+}
+
+.hs-arc {
+  fill: none;
+  stroke: var(--hs-warn);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hs-pill rect {
+  fill: var(--color-text);
+}
+
+.hs-pill text {
+  fill: var(--color-bg);
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.hs-pill[data-direction='inTune'] rect {
+  fill: var(--hs-ok);
+}
+
+.hs-pill[data-direction='inTune'] text {
+  fill: var(--color-bg);
+}
+
+.hs-string[data-n] {
+  transition: stroke 140ms var(--ease-out);
+}
+
+.headstock[data-motion='full'] .hs-knob[data-spin='cw'] .hs-rotor {
+  animation: hs-spin var(--hs-spin) linear infinite;
+}
+
+.headstock[data-motion='full'] .hs-knob[data-spin='ccw'] .hs-rotor {
+  animation: hs-spin var(--hs-spin) linear infinite reverse;
+}
+
+@keyframes hs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hs-knobbtn,
+.hs-tonebtn {
+  position: absolute;
+  cursor: pointer;
+  font-family: var(--font-display);
+  color: var(--color-text);
+}
+
+.hs-knobbtn {
+  display: flex;
+  width: 4.75rem;
+  height: 4.75rem;
+  transform: translate(-50%, -2.1rem);
+  flex-direction: column;
+  align-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  padding: 0;
+}
+
+.hs-knobbtn__n {
+  display: grid;
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-top: 1.3rem;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--color-raised);
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.hs-knobbtn__name {
+  margin-top: 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  padding: 0 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.hs-knobbtn[aria-pressed='true'] .hs-knobbtn__name {
+  background: var(--color-text);
+  color: var(--color-bg);
+}
+
+.hs-knobbtn[aria-pressed='true'] .hs-knobbtn__n {
+  background: var(--color-text);
+  color: var(--color-bg);
+}
+
+.hs-tonebtn {
+  display: grid;
+  width: var(--space-tap);
+  height: var(--space-tap);
+  transform: translate(-50%, -50%);
+  place-items: center;
+  border: var(--border-width) solid var(--color-text);
+  border-radius: 50%;
+  background: var(--color-raised);
+  padding: 0;
+}
+
+.hs-tonebtn[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  box-shadow: var(--shadow-press);
+}
+
+.hs-tonebtn[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.55;
 }

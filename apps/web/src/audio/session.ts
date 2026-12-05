@@ -1,5 +1,5 @@
 import type { ChordFrets } from './chordNotes';
-import type { AudioEngine, StrumOptions } from './engine';
+import type { AudioEngine, NoteOptions, StrumOptions } from './engine';
 import type { FeedbackKind } from './feedbackSounds';
 
 export type AudioFailure = 'unsupported' | 'suspended' | 'failed';
@@ -79,6 +79,21 @@ export async function playChordFromGesture(
     const [engine] = await Promise.all([enginePromise, resumed]);
     if (context.state !== 'running') throw new AudioError('suspended');
     engine.playChord(chord, options);
+  } catch (error) {
+    if (error instanceof AudioError) throw error;
+    enginePromise = null;
+    throw new AudioError('failed');
+  }
+}
+
+/** Como `playChordFromGesture`, para uma nota solta de frequência arbitrária (tom de referência do baixo). */
+export async function playNoteFromGesture(frequency: number, options?: NoteOptions): Promise<void> {
+  const { context, resumed } = acquireContext();
+  enginePromise ??= preloadEngineModule().then((m) => m.createWebAudioEngine(context));
+  try {
+    const [engine] = await Promise.all([enginePromise, resumed]);
+    if (context.state !== 'running') throw new AudioError('suspended');
+    engine.playNote(frequency, options);
   } catch (error) {
     if (error instanceof AudioError) throw error;
     enginePromise = null;

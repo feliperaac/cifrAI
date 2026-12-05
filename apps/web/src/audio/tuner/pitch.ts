@@ -24,6 +24,11 @@ export interface PitchOptions {
   minRms?: number;
   /** Clareza mínima para devolver a leitura. */
   minClarity?: number;
+  /**
+   * Amostras integradas por lag (teto). Padrão 2048; para minFrequency < ~45 Hz o detector exige
+   * integração >= 1,5 período do tom mais grave (baixo: ~2400 a 48 kHz), então suba aqui.
+   */
+  integration?: number;
 }
 
 export const DEFAULT_PITCH_OPTIONS: Required<PitchOptions> = {
@@ -32,6 +37,7 @@ export const DEFAULT_PITCH_OPTIONS: Required<PitchOptions> = {
   threshold: 0.15,
   minRms: 0.002,
   minClarity: 0.85,
+  integration: 2048,
 };
 
 export function rms(x: Float32Array): number {
@@ -68,7 +74,7 @@ export function detectPitch(
   const o = { ...DEFAULT_PITCH_OPTIONS, ...options };
   const minTau = Math.max(2, Math.floor(sampleRate / o.maxFrequency));
   const maxTau = Math.ceil(sampleRate / o.minFrequency);
-  const integration = Math.min(2048, samples.length - maxTau - 1);
+  const integration = Math.min(o.integration, samples.length - maxTau - 1);
   // Precisa de pelo menos ~2 períodos do tom mais grave para a diferença ser confiável.
   if (integration < maxTau * 1.5) return null;
 
@@ -136,4 +142,29 @@ function preferLongerPeriod(
     else break;
   }
   return current;
+}
+
+/**
+ * Opções do detector e do analisador (janela) para uma faixa de frequência.
+ * A integração é 1,6x o maior período (mínimo 2048) e a janela = integração + maxTau,
+ * arredondada para múltiplo de 1024. Violão (70 Hz, 48 kHz): 4096, igual ao padrão atual.
+ * Baixo (33 Hz, 48 kHz): integração 2328, janela 4096; a 44,1 kHz também 4096.
+ */
+export function analyzerSettingsFor(
+  sampleRate: number,
+  range: { minFrequency: number; maxFrequency: number },
+): {
+  frameSize: number;
+  pitch: Required<Pick<PitchOptions, 'minFrequency' | 'maxFrequency' | 'integration'>>;
+} {
+  const maxTau = Math.ceil(sampleRate / range.minFrequency);
+  const integration = Math.max(2048, Math.ceil(maxTau * 1.6));
+  const frameSize = Math.max(
+    4096,
+    Math.ceil(requiredWindow(sampleRate, range.minFrequency, integration) / 1024) * 1024,
+  );
+  return {
+    frameSize,
+    pitch: { minFrequency: range.minFrequency, maxFrequency: range.maxFrequency, integration },
+  };
 }

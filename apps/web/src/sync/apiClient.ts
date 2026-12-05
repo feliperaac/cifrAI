@@ -1,0 +1,176 @@
+import {
+  CurriculumResponseSchema,
+  ProgressResponseSchema,
+  ReviewDueResponseSchema,
+  SyncResponseSchema,
+  type CurriculumResponse,
+  type ProgressResponse,
+  type ReviewDueResponse,
+  type SyncRequest,
+  type SyncResponse,
+} from '@cifrai/shared';
+
+/** Resposta de erro da API (`{ error: { code, message } }`) ou falha de leitura da resposta. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    /** `Retry-After` convertido para ms; `null` se o servidor não mandou. */
+    readonly retryAfterMs: number | null = null,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/** Sem resposta: rede caiu, timeout ou bloqueio (CORS/mixed content). */
+export class NetworkError extends Error {
+  constructor(message = 'Network request failed') {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
+export interface ApiClient {
+  sync(request: SyncRequest): Promise<SyncResponse>;
+  progress(query?: { tz?: string; days?: number }): Promise<ProgressResponse>;
+  reviewDue(limit?: number): Promise<ReviewDueResponse>;
+  /** `null` quando o `etag` informado ainda vale (304). */
+  curriculum(etag?: string): Promise<{ data: CurriculumResponse; etag: string | null } | null>;
+}
+
+export interface ApiClientOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  /** APK/Capacitor (ADR-0004): token opaco enviado como Bearer. No navegador fica ausente (cookie). */
+  getToken?: () => string | null;
+  timeoutMs?: number;
+  now?: () => number;
+}
+
+/** `Retry-After` em segundos inteiros ou data HTTP. */
+export function parseRetryAfter(value: string | null, nowMs: number): number | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? null : Math.max(0, date - nowMs);
+}
+
+function readErrorBody(text: string): { code: string; message: string } | null {
+  try {
+    const body: unknown = JSON.parse(text);
+    if (typeof body !== 'object' || body === null || !('error' in body)) return null;
+    const error = (body as { error: unknown }).error;
+    if (typeof error !== 'object' || error === null) return null;
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    return typeof code === 'string' && typeof message === 'string' ? { code, message } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Contrato mínimo de um schema (Zod) sem importar `zod` direto: o web usa os schemas de `@cifrai/shared`. */
+interface Parser<T> {
+  safeParse(value: unknown): { success: true; data: T } | { success: false };
+}
+
+export function createApiClient(options: ApiClientOptions = {}): ApiClient {
+  const baseUrl = options.baseUrl ?? '/api';
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const now = options.now ?? Date.now;
+
+  async function call<T>(
+    path: string,
+    init: { method: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string> },
+    schema: Parser<T>,
+    allowNotModified = false,
+  ): Promise<{ data: T; response: Response } | null> {
+    const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    const headers: Record<string, string> = { accept: 'application/json', ...init.headers };
+    if (init.body !== undefined) headers['content-type'] = 'application/json';
+    const token = options.getToken?.() ?? null;
+    if (token !== null) headers['authorization'] = `Bearer ${token}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    let text: string;
+    try {
+      // `same-origin`: o cookie `__Host-cifrai_sid` só vai à mesma origem (ADR-0004); o `Origin` é do navegador.
+      response = await fetchImpl(`${baseUrl}${path}`, {
+        method: init.method,
+        headers,
+        credentials: 'same-origin',
+        signal: controller.signal,
+        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      });
+      text = response.status === 304 ? '' : await response.text();
+    } catch {
+      throw new NetworkError();
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (allowNotModified && response.status === 304) return null;
+    if (!response.ok) {
+      const body = readErrorBody(text);
+      throw new ApiError(
+        response.status,
+        body?.code ?? `HTTP_${response.status}`,
+        body?.message ?? response.statusText,
+        parseRetryAfter(response.headers.get('retry-after'), now()),
+      );
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new ApiError(response.status, 'BAD_RESPONSE', 'Resposta não é JSON.');
+    }
+    const parsed = schema.safeParse(json);
+    if (!parsed.success) {
+      throw new ApiError(response.status, 'BAD_RESPONSE', 'Resposta fora do contrato.');
+    }
+    return { data: parsed.data, response };
+  }
+
+  const required = async <T>(
+    path: string,
+    init: Parameters<typeof call>[1],
+    schema: Parser<T>,
+  ): Promise<T> => {
+    const result = await call(path, init, schema);
+    if (result === null) throw new ApiError(0, 'BAD_RESPONSE', 'Resposta vazia.');
+    return result.data;
+  };
+
+  return {
+    sync: (request) => required('/v1/sync', { method: 'POST', body: request }, SyncResponseSchema),
+    progress(query = {}) {
+      const params = new URLSearchParams();
+      if (query.tz !== undefined) params.set('tz', query.tz);
+      if (query.days !== undefined) params.set('days', String(query.days));
+      const qs = params.size > 0 ? `?${params.toString()}` : '';
+      return required(`/v1/progress${qs}`, { method: 'GET' }, ProgressResponseSchema);
+    },
+    reviewDue: (limit) =>
+      required(
+        `/v1/review/due${limit === undefined ? '' : `?limit=${limit}`}`,
+        { method: 'GET' },
+        ReviewDueResponseSchema,
+      ),
+    async curriculum(etag) {
+      const result = await call(
+        '/v1/curriculum',
+        { method: 'GET', ...(etag === undefined ? {} : { headers: { 'if-none-match': etag } }) },
+        CurriculumResponseSchema,
+        true,
+      );
+      return result === null
+        ? null
+        : { data: result.data, etag: result.response.headers.get('etag') };
+    },
+  };
+}

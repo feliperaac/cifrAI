@@ -11,6 +11,7 @@ import {
   type XpReason,
 } from '@cifrai/shared';
 import { isGoalRecord, isLessonRecord, type StoredRecord } from './eventStore';
+import { reviewDueCount } from './review';
 
 export interface WeekDay {
   /** Data local `YYYY-MM-DD`. */
@@ -38,6 +39,8 @@ export interface ProgressSummary {
   completedLessonIds: string[];
   /** Os 7 últimos dias, do mais antigo a hoje. */
   week: WeekDay[];
+  /** Cartões de revisão vencidos (estimativa: servidor + notas ainda não enviadas). */
+  reviewDueCount: number;
 }
 
 export const WEEK_LENGTH = 7;
@@ -53,6 +56,7 @@ export const EMPTY_SUMMARY: ProgressSummary = {
   goalMetToday: false,
   completedLessonIds: [],
   week: [],
+  reviewDueCount: 0,
 };
 
 export function ledgerOf(records: readonly StoredRecord[]): XpLedger {
@@ -100,6 +104,7 @@ export function summarize(
         active: activeDates.has(date),
         goalMet: isGoalMet(ledger.byDay[date] ?? 0, goalForDate(goals, date)),
       })),
+      reviewDueCount: reviewDueCount(null, records, now),
     },
   };
 }

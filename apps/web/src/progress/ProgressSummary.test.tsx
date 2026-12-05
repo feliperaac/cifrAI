@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { createMemoryEventStore, type EventStore } from './eventStore';
+import { createMemoryStorage } from '../sync/storage';
 import { configureProgress, getProgressState } from './progressStore';
 import { ProgressSummary } from './ProgressSummary';
 import { newUuid } from './uuid';
@@ -48,13 +48,13 @@ describe('ProgressSummary', () => {
 
   it('erro de leitura mostra alerta e "Tentar de novo" recarrega', async () => {
     let fail = true;
-    const base = createMemoryEventStore();
-    const store: EventStore = {
-      kind: 'memory',
-      append: base.append,
-      list: () => (fail ? Promise.reject(new Error('x')) : base.list()),
-    };
-    configureProgress({ store });
+    const base = createMemoryStorage();
+    configureProgress({
+      storage: {
+        ...base,
+        list: (scope) => (fail ? Promise.reject(new Error('x')) : base.list(scope)),
+      },
+    });
     const user = userEvent.setup();
     render(<ProgressSummary />);
     expect(await screen.findByRole('alert')).toHaveTextContent(

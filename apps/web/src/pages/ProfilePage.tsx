@@ -5,11 +5,13 @@ import { t } from '../i18n';
 import { GoalPicker } from '../progress/GoalPicker';
 import { ProgressSummary } from '../progress/ProgressSummary';
 import { WeekCalendar } from '../progress/WeekCalendar';
+import { SyncIndicator } from '../sync/SyncIndicator';
 
 export default function ProfilePage() {
   return (
     <PlaceholderPage title={t('profile.title')} description={t('profile.description')}>
       <ProgressSummary variant="full" />
+      <SyncIndicator />
       <WeekCalendar />
       <GoalPicker />
       <FeedbackSoundsToggle />

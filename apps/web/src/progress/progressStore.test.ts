@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createMemoryEventStore, type EventStore } from './eventStore';
+import { createMemoryStorage } from '../sync/storage';
+import type { ProgressStorage } from '../sync/types';
 import { createProgressStore, type LessonCompletion } from './progressStore';
 import { newUuid } from './uuid';
 
@@ -12,10 +13,14 @@ const completion = (over: Partial<LessonCompletion> = {}): LessonCompletion => (
   ...over,
 });
 
-function setup(initial = '2026-11-15T15:00:00.000Z', store: EventStore = createMemoryEventStore()) {
+function setup(
+  initial = '2026-11-15T15:00:00.000Z',
+  store: ProgressStorage = createMemoryStorage(),
+) {
   let now = new Date(initial);
   const progress = createProgressStore({
-    store,
+    storage: store,
+    scope: () => 'guest',
     now: () => now,
     timeZone: () => 'America/Rio_Branco',
   });
@@ -35,9 +40,8 @@ describe('progressStore', () => {
 
   it('load com falha de leitura vira error e pode tentar de novo', async () => {
     let fail = true;
-    const store: EventStore = {
-      kind: 'memory',
-      append: () => Promise.resolve('added'),
+    const store: ProgressStorage = {
+      ...createMemoryStorage(),
       list: () => (fail ? Promise.reject(new Error('x')) : Promise.resolve([])),
     };
     const { progress } = setup(undefined, store);
@@ -53,7 +57,7 @@ describe('progressStore', () => {
     const c = completion();
     const outcome = await progress.getState().recordLessonCompleted(c);
     expect(outcome).toEqual({ status: 'added', awardedXp: 20, reason: 'full', totalXp: 20 });
-    const [stored] = await store.list();
+    const [stored] = await store.list('guest');
     expect(stored?.event).toEqual({
       eventId: c.eventId,
       type: 'lesson.completed',
@@ -121,7 +125,7 @@ describe('progressStore', () => {
       .getState()
       .recordLessonCompleted(completion({ exercisesCorrect: 9, exercisesTotal: 2 }));
     expect(outcome).toMatchObject({ status: 'error', awardedXp: 0 });
-    expect(await store.list()).toEqual([]);
+    expect(await store.list('guest')).toEqual([]);
   });
 
   it('expõe a persistência atual (memória) para a UI avisar', async () => {
@@ -131,9 +135,65 @@ describe('progressStore', () => {
   });
 });
 
+describe('progressStore: revisão e gancho de sync', () => {
+  it('recordReviewGraded grava review.graded de cartão chord.* e recusa cartão desconhecido', async () => {
+    const { progress, store } = setup();
+    expect(await progress.getState().recordReviewGraded({ cardId: 'chord.em', grade: 4 })).toBe(
+      true,
+    );
+    expect(await progress.getState().recordReviewGraded({ cardId: 'chord.xyz', grade: 4 })).toBe(
+      false,
+    );
+    expect(await progress.getState().recordReviewGraded({ cardId: 'chord.em', grade: 9 })).toBe(
+      false,
+    );
+    const log = await store.list('guest');
+    expect(log).toHaveLength(1);
+    expect(log[0]?.event).toMatchObject({
+      type: 'review.graded',
+      payload: { cardId: 'chord.em', grade: 4 },
+    });
+    expect(progress.getState().summary.totalXp).toBe(0); // fato puro: sem XP
+  });
+
+  it('chama onWrite só quando grava de fato (duplicado não agenda sync)', async () => {
+    const storage = createMemoryStorage();
+    let writes = 0;
+    const progress = createProgressStore({
+      storage,
+      scope: () => 'account',
+      now: () => new Date('2026-11-15T15:00:00.000Z'),
+      timeZone: () => 'America/Rio_Branco',
+      onWrite: () => (writes += 1),
+    });
+    const c = completion();
+    await progress.getState().recordLessonCompleted(c);
+    await progress.getState().recordLessonCompleted(c);
+    await progress.getState().setDailyGoal(50);
+    expect(writes).toBe(2);
+    expect((await storage.list('account')).length).toBe(2);
+    expect(await storage.list('guest')).toEqual([]);
+  });
+
+  it('um onWrite que lança não derruba a gravação', async () => {
+    const progress = createProgressStore({
+      storage: createMemoryStorage(),
+      scope: () => 'guest',
+      now: () => new Date('2026-11-15T15:00:00.000Z'),
+      timeZone: () => 'America/Rio_Branco',
+      onWrite: () => {
+        throw new Error('x');
+      },
+    });
+    expect(await progress.getState().recordLessonCompleted(completion())).toMatchObject({
+      status: 'added',
+    });
+  });
+});
+
 describe('progressStore: streak, meta e progresso por lição', () => {
   it('lição concluída aparece em completedLessonIds e persiste no log', async () => {
-    const store = createMemoryEventStore();
+    const store = createMemoryStorage();
     const { progress } = setup(undefined, store);
     await progress
       .getState()
@@ -189,7 +249,7 @@ describe('progressStore: streak, meta e progresso por lição', () => {
     const { summary } = progress.getState();
     expect(summary.dailyGoalXp).toBe(50);
     expect(summary.week.find((d) => d.date === '2026-11-14')?.goalMet).toBe(true); // 20 XP >= 20 (padrão)
-    const log = await store.list();
+    const log = await store.list('guest');
     expect(log.map((r) => r.event.type)).toEqual(['lesson.completed', 'daily_goal.set']);
     expect(log[1]?.event.clientSeq).toBe(2);
   });
@@ -198,14 +258,13 @@ describe('progressStore: streak, meta e progresso por lição', () => {
     const { progress, store } = setup();
     await progress.getState().load();
     await progress.getState().setDailyGoal(20);
-    expect(await store.list()).toHaveLength(0);
+    expect(await store.list('guest')).toHaveLength(0);
   });
 
   it('falha ao gravar a meta devolve false', async () => {
-    const store: EventStore = {
-      kind: 'memory',
+    const store: ProgressStorage = {
+      ...createMemoryStorage(),
       append: () => Promise.reject(new Error('x')),
-      list: () => Promise.resolve([]),
     };
     const { progress } = setup(undefined, store);
     await progress.getState().load();

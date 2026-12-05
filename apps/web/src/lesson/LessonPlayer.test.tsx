@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { LessonSchema, type Lesson } from '@cifrai/content';
 import { describe, expect, it, vi } from 'vitest';
-import { createMemoryEventStore } from '../progress/eventStore';
+import { createMemoryStorage } from '../sync/storage';
 import { configureProgress } from '../progress/progressStore';
 import { devLesson } from '../pages/dev/fixtureLessons';
 import LessonPage from '../pages/LessonPage';
@@ -197,15 +197,15 @@ async function finishLesson(user: ReturnType<typeof userEvent.setup>) {
 
 describe('LessonPlayer: pontos (evento lesson.completed)', () => {
   it('registra um evento ao concluir e mostra o total acumulado', async () => {
-    const store = createMemoryEventStore();
-    configureProgress({ store });
+    const storage = createMemoryStorage();
+    configureProgress({ storage });
     const user = userEvent.setup();
     render(<LessonPlayer lesson={mcOnly} onExit={vi.fn()} />);
     await finishLesson(user);
 
     expect(await screen.findByText('Você ganhou 20 XP')).toBeInTheDocument();
     expect(screen.getByTestId('xp-total')).toHaveTextContent('Total: 20 XP');
-    const records = await store.list();
+    const records = await storage.list('guest');
     expect(records).toHaveLength(1);
     expect(records[0]?.event).toMatchObject({
       type: 'lesson.completed',
@@ -230,10 +230,9 @@ describe('LessonPlayer: pontos (evento lesson.completed)', () => {
 
   it('falha ao gravar mostra aviso e não promete XP', async () => {
     configureProgress({
-      store: {
-        kind: 'memory',
+      storage: {
+        ...createMemoryStorage(),
         append: () => Promise.reject(new Error('cota')),
-        list: () => Promise.resolve([]),
       },
     });
     const user = userEvent.setup();

@@ -1,4 +1,4 @@
-# Base. Oracle ainda roda no host/VM (ate a etapa 3 do ADR-0005); postgres e o novo banco. Servico migrate: F0-05.
+# Base. Banco: PostgreSQL em container (ADR-0005). Servico migrate: Flyway run-once.
 name: cifrai
 
 x-logging: &logging
@@ -52,6 +52,8 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}
       CONTENT_DIR: /app/content/units
+    depends_on:
+      postgres: { condition: service_healthy }
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1']
       interval: 10s
@@ -125,15 +127,15 @@ services:
     user: '1000:1000'
     command: ['migrate']
     environment:
-      FLYWAY_URL: jdbc:oracle:thin:@//${ORACLE_HOST:-host.docker.internal}:${ORACLE_PORT:-1521}/${ORACLE_SERVICE:?defina ORACLE_SERVICE no .env}
-      FLYWAY_USER: ${ORACLE_MIG_USER:-CIFRAI_MIG}
-      FLYWAY_PASSWORD: ${ORACLE_MIG_PASSWORD:?defina ORACLE_MIG_PASSWORD no .env}
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/cifrai
+      FLYWAY_USER: cifrai_mig
+      FLYWAY_PASSWORD: ${PG_MIG_PASSWORD:?defina PG_MIG_PASSWORD no .env}
       FLYWAY_LOCATIONS: filesystem:/flyway/sql
-      FLYWAY_CONNECT_RETRIES: '3'
+      FLYWAY_CONNECT_RETRIES: '10'
     volumes:
       - ./db/migrations:/flyway/sql:ro
-    extra_hosts:
-      - 'host.docker.internal:host-gateway'
+    depends_on:
+      postgres: { condition: service_healthy }
     mem_limit: 512m
     cpus: 1.0
     logging: *logging

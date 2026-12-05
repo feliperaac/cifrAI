@@ -1,5 +1,14 @@
 # Overrides de dev: bind mounts + hot reload + portas diretas para debug.
 services:
+  postgres:
+    # Defaults so de dev (nunca usar em prod); o .env real sobrescreve.
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev_admin_only_change_me}
+      PG_MIG_PASSWORD: ${PG_MIG_PASSWORD:-dev_mig_only_change_me}
+      PG_APP_PASSWORD: ${PG_APP_PASSWORD:-dev_app_only_change_me}
+    ports:
+      - '127.0.0.1:${PG_DEV_PORT:-5432}:5432'
+
   api:
     image: cifrai-api-dev:${IMAGE_TAG:-local}
     build:

@@ -6,6 +6,11 @@
 	admin localhost:2019
 	# Acesso por IP (LAN): o navegador nao envia SNI; sem isto o handshake falha. Defina DEFAULT_SNI com o IP.
 	default_sni {$DEFAULT_SNI:localhost}
+	# Atras do tunel Cloudflare (via VM do proxy): confia no cabecalho de IP real so vindo dela.
+	servers {
+		trusted_proxies static {$TRUSTED_EDGE_PROXIES:192.168.20.203/32}
+		client_ip_headers Cf-Connecting-Ip X-Forwarded-For
+	}
 }
 
 {$SITE_ADDRESS:localhost} {

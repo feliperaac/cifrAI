@@ -2,7 +2,7 @@ import { describe } from 'vitest';
 import { buildApp } from '../app.js';
 import { createArgon2Hasher } from '../auth/password.js';
 import { AuthService } from '../auth/service.js';
-import type { Database } from '../db/oracle.js';
+import type { Database } from '../db/postgres.js';
 import { createMemoryAuthStore } from '../test-support/memory-auth-store.js';
 import { collectingStream, defineAuthHttpSuite } from '../test-support/auth-http-suite.js';
 

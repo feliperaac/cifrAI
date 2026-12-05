@@ -1,94 +1,67 @@
-// Teste de conexao Oracle em thin mode (F0-04). Uso (no container da API):
-//   node scripts/oracle-check.mjs
-// Le ORACLE_HOST, ORACLE_PORT, ORACLE_SERVICE, ORACLE_USER, ORACLE_PASSWORD do ambiente.
-// Nao imprime a senha.
-import oracledb from 'oracledb';
+// Teste de conexao PostgreSQL (ADR-0005). Uso (no container da API, ou local com as variaveis):
+//   node scripts/db-check.mjs
+// Le DATABASE_URL ou PG_HOST, PG_PORT, PG_DATABASE, PG_USER, PG_PASSWORD. Nao imprime a senha.
+// PG_CHECK_DDL=1 prova o privilegio minimo: DDL deve ser negado ao papel da aplicacao.
+import pg from 'pg';
 
-const need = ['ORACLE_SERVICE', 'ORACLE_USER', 'ORACLE_PASSWORD'];
-const missing = need.filter((k) => !process.env[k]);
-if (missing.length > 0) {
-  console.error(`FALHA: variaveis ausentes: ${missing.join(', ')}`);
+const url = process.env.DATABASE_URL;
+if (!url && !process.env.PG_PASSWORD) {
+  console.error('FALHA: defina DATABASE_URL ou PG_PASSWORD');
   process.exit(2);
 }
-const host = process.env.ORACLE_HOST ?? 'host.docker.internal';
-const port = process.env.ORACLE_PORT ?? '1521';
-const service = process.env.ORACLE_SERVICE;
-const connectString = `${host}:${port}/${service}`;
+const target = url
+  ? 'DATABASE_URL'
+  : `${process.env.PG_HOST ?? 'localhost'}:${process.env.PG_PORT ?? '5432'}/${process.env.PG_DATABASE ?? 'cifrai'}`;
 
 const explain = (err) => {
   const m = String(err?.message ?? err);
-  if (/ORA-12514|ORA-12505/.test(m))
-    return 'Service name desconhecido pelo listener. Confirme o service do PDB (v$services); ORCL pode ser o CDB.';
-  if (/ORA-01017/.test(m)) return 'Usuario/senha invalidos (ou usuarios ainda nao criados).';
-  if (/ORA-28040|NJS-116|DPY-3015/.test(m))
-    return 'Verificador de senha incompativel com thin mode (10G). Redefina a senha para gerar verificador 11G/12C.';
-  if (/DPY-3001|NNE|native network encryption/i.test(m))
-    return 'Servidor exige NNE, nao suportado em thin mode. Use TCPS ou thick mode (registrar ADR).';
-  if (/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|DPY-6005/.test(m))
-    return 'Sem rota/porta para o Oracle. Verifique extra_hosts e firewall do host para a bridge Docker.';
+  if (err?.code === '28P01') return 'Senha invalida para o papel (ou papel inexistente).';
+  if (err?.code === '3D000') return 'Banco inexistente: confira PG_DATABASE.';
+  if (err?.code === '28000') return 'Sem permissao de conexao (pg_hba ou CONNECT revogado).';
+  if (/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENOTFOUND/.test(m + (err?.code ?? '')))
+    return 'Sem rota/porta para o Postgres. Verifique host, rede do compose e se o servico esta healthy.';
   return 'Erro nao classificado.';
 };
 
-let pool;
+const client = new pg.Client({
+  ...(url
+    ? { connectionString: url }
+    : {
+        host: process.env.PG_HOST ?? 'localhost',
+        port: Number(process.env.PG_PORT ?? 5432),
+        database: process.env.PG_DATABASE ?? 'cifrai',
+        user: process.env.PG_USER ?? 'cifrai_app',
+        password: process.env.PG_PASSWORD,
+      }),
+  connectionTimeoutMillis: 3000,
+  options: '-c timezone=UTC',
+});
+
 try {
-  pool = await oracledb.createPool({
-    user: process.env.ORACLE_USER,
-    password: process.env.ORACLE_PASSWORD,
-    connectString,
-    poolMin: 1,
-    poolMax: 2,
-    poolPingInterval: 30,
-    expireTime: 1,
-  });
-  const conn = await pool.getConnection();
-  try {
-    const r = await conn.execute('SELECT 1 AS ok FROM DUAL', [], {
-      outFormat: oracledb.OUT_FORMAT_OBJECT,
-    });
-    const ctx = await conn.execute(
-      `SELECT SYS_CONTEXT('USERENV','CON_NAME') AS con_name,
-              SYS_CONTEXT('USERENV','SERVICE_NAME') AS service_name,
-              SYS_CONTEXT('USERENV','SESSION_USER') AS session_user
-         FROM DUAL`,
-      [],
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
-    );
-    console.log(`thin=${oracledb.thin} oracledb=${oracledb.versionString}`);
-    console.log(`SELECT 1 FROM DUAL -> ${JSON.stringify(r.rows)}`);
-    console.log(`contexto -> ${JSON.stringify(ctx.rows)}`);
-    if (ctx.rows?.[0]?.CON_NAME === 'CDB$ROOT')
-      console.warn('AVISO: conectado no CDB$ROOT; use o service do PDB.');
+  await client.connect();
+  const ping = await client.query('SELECT 1 AS ok');
+  const ctx = await client.query(
+    `SELECT current_database() AS db, current_user AS usr, current_schema() AS sch,
+            current_setting('timezone') AS tz, version() AS version`,
+  );
+  console.log(`SELECT 1 -> ${JSON.stringify(ping.rows)}`);
+  console.log(`contexto -> ${JSON.stringify(ctx.rows)}`);
+  if (process.env.PG_CHECK_DDL === '1') {
     try {
-      const nne = await conn.execute(
-        `SELECT network_service_banner AS banner FROM v$session_connect_info
-          WHERE sid = SYS_CONTEXT('USERENV','SID')`,
-        [],
-        { outFormat: oracledb.OUT_FORMAT_OBJECT },
-      );
-      console.log(`rede -> ${JSON.stringify(nne.rows)}`);
-    } catch {
-      console.log('rede -> V$SESSION_CONNECT_INFO indisponivel para este usuario (ignorado)');
+      await client.query('CREATE TABLE cifrai_ddl_probe (x int)');
+      await client.query('DROP TABLE cifrai_ddl_probe');
+      console.error('FALHA: papel conseguiu executar DDL (privilegio excessivo)');
+      process.exitCode = 3;
+    } catch (e) {
+      console.log(`DDL negado como esperado -> ${String(e.message).split('\n')[0]}`);
     }
-    // Prova de privilegio minimo: DDL deve falhar para CIFRAI_APP.
-    if (process.env.ORACLE_CHECK_DDL === '1') {
-      try {
-        await conn.execute('CREATE TABLE CIFRAI_DDL_PROBE (X NUMBER)');
-        await conn.execute('DROP TABLE CIFRAI_DDL_PROBE PURGE');
-        console.error('FALHA: usuario conseguiu executar DDL (privilegio excessivo)');
-        process.exitCode = 3;
-      } catch (e) {
-        console.log(`DDL negado como esperado -> ${String(e.message).split('\n')[0]}`);
-      }
-    }
-  } finally {
-    await conn.close();
   }
   console.log('OK');
 } catch (err) {
-  console.error(`FALHA ao conectar em ${connectString} como ${process.env.ORACLE_USER}`);
+  console.error(`FALHA ao conectar em ${target}`);
   console.error(String(err?.message ?? err).split('\n')[0]);
   console.error(`Dica: ${explain(err)}`);
   process.exitCode = 1;
 } finally {
-  if (pool) await pool.close(0);
+  await client.end().catch(() => undefined);
 }

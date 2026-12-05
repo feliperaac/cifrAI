@@ -2,7 +2,7 @@ import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { buildApp } from './app.js';
-import type { Database } from './db/oracle.js';
+import type { Database } from './db/postgres.js';
 
 const config = {
   logLevel: 'info',

@@ -1,0 +1,99 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { validateUnitsDir, type Unit } from '@cifrai/content';
+import type { CurriculumResponse } from '@cifrai/shared';
+
+/** Lição como o servidor a enxerga: só o que XP, plausibilidade e catálogo precisam. */
+export interface CatalogLesson {
+  id: string;
+  unitId: string;
+  status: 'active' | 'retired';
+  xp: number;
+  exerciseCount: number;
+}
+
+export interface ContentCatalog {
+  version: string;
+  lessonById(id: string): CatalogLesson | undefined;
+  /** Resposta de `GET /v1/curriculum`: trilha com lições ativas + aposentadas à parte. */
+  curriculum: CurriculumResponse;
+}
+
+export class ContentLoadError extends Error {
+  constructor(public readonly problems: string[]) {
+    super(`Conteudo invalido: ${problems.join('; ')}`);
+    this.name = 'ContentLoadError';
+  }
+}
+
+/** Padrão a partir do cwd da API (`apps/api`), tanto no dev quanto nos testes. */
+export const DEFAULT_CONTENT_DIR = resolve(process.cwd(), '../../packages/content/units');
+
+export function buildCatalog(units: readonly Unit[], courseId: string | null): ContentCatalog {
+  const lessons = new Map<string, CatalogLesson>();
+  const retired: CurriculumResponse['retiredLessons'] = [];
+  const trail: CurriculumResponse['units'] = [];
+
+  for (const unit of units) {
+    const active: CurriculumResponse['units'][number]['lessons'] = [];
+    for (const lesson of unit.lessons) {
+      lessons.set(lesson.id, {
+        id: lesson.id,
+        unitId: unit.id,
+        status: lesson.status,
+        xp: lesson.xp,
+        exerciseCount: lesson.exerciseCount,
+      });
+      if (lesson.status === 'retired') {
+        retired.push({ id: lesson.id, xp: lesson.xp, exerciseCount: lesson.exerciseCount });
+      } else {
+        active.push({
+          id: lesson.id,
+          title: lesson.title,
+          objective: lesson.objective,
+          category: lesson.category,
+          xp: lesson.xp,
+          exerciseCount: lesson.exerciseCount,
+          prerequisites: lesson.prerequisites,
+        });
+      }
+    }
+    trail.push({ id: unit.id, title: unit.title, description: unit.description, lessons: active });
+  }
+
+  // Versao = hash do que o servidor usa para derivar (ids, estado, XP, exercicios): muda quando as regras mudam.
+  const fingerprint = [...lessons.values()]
+    .sort((a, b) => (a.id < b.id ? -1 : 1))
+    .map((l) => `${l.id}|${l.status}|${l.xp}|${l.exerciseCount}`)
+    .join('\n');
+  const version = createHash('sha256').update(fingerprint).digest('hex').slice(0, 12);
+
+  return {
+    version,
+    lessonById: (id) => lessons.get(id),
+    curriculum: { contentVersion: version, courseId, units: trail, retiredLessons: retired },
+  };
+}
+
+export const emptyCatalog = (): ContentCatalog => buildCatalog([], null);
+
+/**
+ * Carrega e valida `units/*.json` com o mesmo validador do `content:validate`. Diretório ausente ou
+ * conteúdo inválido derruba a subida: um catálogo vazio por engano faria o sync rejeitar (de forma
+ * definitiva) eventos legítimos. Diretório existente e vazio é válido (ainda não há currículo).
+ */
+export function loadContentCatalog(dir: string = DEFAULT_CONTENT_DIR): ContentCatalog {
+  if (!existsSync(dir)) {
+    throw new ContentLoadError([`diretorio de conteudo nao encontrado (CONTENT_DIR)`]);
+  }
+  const result = validateUnitsDir(dir);
+  if (!result.ok) {
+    throw new ContentLoadError(
+      result.issues
+        .slice(0, 5)
+        .map((i) => `${i.file}${i.path ? ` > ${i.path}` : ''}: ${i.message}`),
+    );
+  }
+  return buildCatalog(result.course?.units ?? [], result.course?.id ?? null);
+}

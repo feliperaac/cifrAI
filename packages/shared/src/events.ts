@@ -71,7 +71,8 @@ export type DailyGoalSetPayload = z.infer<typeof DailyGoalSetPayloadSchema>;
 const envelopeShape = {
   eventId: EventUuidSchema,
   schemaVersion: z.number().int().min(1),
-  contentVersion: z.string().min(1).max(64),
+  /** A coluna do banco tem 32 caracteres (PROGRESS_EVENTS.CONTENT_VERSION). */
+  contentVersion: z.string().min(1).max(32),
   deviceId: EventUuidSchema,
   clientSeq: z.number().int().min(1),
   clientTs: z.iso.datetime({ message: 'clientTs deve ser ISO-8601 em UTC (sufixo Z).' }),

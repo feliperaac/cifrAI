@@ -72,6 +72,13 @@ const envSchema = z.object({
   // Origens extras aceitas na checagem anti-CSRF (alem da propria origem), separadas por virgula.
   APP_ORIGINS: opt(z.string().default('')),
   READY_TIMEOUT_MS: opt(z.coerce.number().int().min(100).max(30000).default(2000)),
+  // Curriculo como codigo (packages/content/units). Padrao: ../../packages/content/units a partir do cwd.
+  CONTENT_DIR: opt(z.string().optional()),
+  // Parametros do sync (ADR-0002); os padroes sao os aceitos pelo usuario.
+  STREAK_BACKFILL_DAYS: opt(z.coerce.number().int().min(0).max(60).default(7)),
+  GUEST_CLAIM_MAX_AGE_DAYS: opt(z.coerce.number().int().min(1).max(365).default(30)),
+  SYNC_RATE_PER_USER_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(30)),
+  SYNC_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(60)),
 });
 
 export interface AppConfig {
@@ -92,7 +99,24 @@ export interface AppConfig {
   trustProxy: false | string[];
   allowedOrigins: string[];
   readyTimeoutMs: number;
+  /** Diretorio das unidades de conteudo; undefined = padrao relativo ao cwd. */
+  contentDir: string | undefined;
+  progress: ProgressConfig;
 }
+
+export interface ProgressConfig {
+  streakBackfillDays: number;
+  guestClaimMaxAgeDays: number;
+  syncPerUserPerMin: number;
+  syncPerIpPerMin: number;
+}
+
+export const DEFAULT_PROGRESS_CONFIG: ProgressConfig = {
+  streakBackfillDays: 7,
+  guestClaimMaxAgeDays: 30,
+  syncPerUserPerMin: 30,
+  syncPerIpPerMin: 60,
+};
 
 export class ConfigError extends Error {
   constructor(public readonly problems: string[]) {
@@ -128,5 +152,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       .map((o) => o.trim())
       .filter((o) => o !== ''),
     readyTimeoutMs: e.READY_TIMEOUT_MS,
+    contentDir: e.CONTENT_DIR,
+    progress: {
+      streakBackfillDays: e.STREAK_BACKFILL_DAYS,
+      guestClaimMaxAgeDays: e.GUEST_CLAIM_MAX_AGE_DAYS,
+      syncPerUserPerMin: e.SYNC_RATE_PER_USER_PER_MIN,
+      syncPerIpPerMin: e.SYNC_RATE_PER_IP_PER_MIN,
+    },
   };
 }

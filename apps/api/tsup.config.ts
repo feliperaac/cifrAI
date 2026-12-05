@@ -7,7 +7,7 @@ export default defineConfig({
   platform: 'node',
   outDir: 'dist',
   clean: true,
-  // O pacote shared e TypeScript puro (main: src/index.ts): precisa entrar no bundle.
-  noExternal: ['@cifrai/shared'],
+  // Os pacotes shared e content sao TypeScript puro (main: src/index.ts): precisa entrar no bundle.
+  noExternal: ['@cifrai/shared', '@cifrai/content'],
   sourcemap: true,
 });

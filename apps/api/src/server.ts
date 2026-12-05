@@ -1,5 +1,6 @@
 import { buildApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
+import { ContentLoadError, loadContentCatalog, DEFAULT_CONTENT_DIR } from './content/catalog.js';
 import { createOracleDatabase } from './db/oracle.js';
 
 async function main(): Promise<void> {
@@ -14,8 +15,20 @@ async function main(): Promise<void> {
     throw err;
   }
 
+  let catalog;
+  try {
+    catalog = loadContentCatalog(config.contentDir ?? DEFAULT_CONTENT_DIR);
+  } catch (err) {
+    if (err instanceof ContentLoadError) {
+      console.error(JSON.stringify({ level: 'fatal', msg: err.message }));
+      process.exit(1);
+    }
+    throw err;
+  }
+
   const db = await createOracleDatabase(config.oracle);
-  const app = await buildApp({ config, db });
+  const app = await buildApp({ config, db, catalog });
+  app.log.info({ contentVersion: catalog.version }, 'content loaded');
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {

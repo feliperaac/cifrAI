@@ -1,0 +1,76 @@
+import {
+  CurriculumResponseSchema,
+  ProgressQuerySchema,
+  ProgressResponseSchema,
+  SYNC_MAX_BODY_BYTES,
+  SyncRequestSchema,
+  SyncResponseSchema,
+} from '@cifrai/shared';
+import type { FastifyInstance } from 'fastify';
+import type { UserHook } from '../auth/guard.js';
+import type { ContentCatalog } from '../content/catalog.js';
+import type { ProgressService } from '../progress/service.js';
+
+export interface ProgressLimits {
+  /** `POST /v1/sync`: por IP (plugin) e por usuario (guarda), por minuto. */
+  syncPerIpPerMin: number;
+  syncPerUserPerMin: number;
+  readPerIpPerMin: number;
+}
+
+export const DEFAULT_PROGRESS_LIMITS: ProgressLimits = {
+  syncPerIpPerMin: 60,
+  syncPerUserPerMin: 30,
+  readPerIpPerMin: 120,
+};
+
+export interface ProgressRoutesOptions {
+  progress: ProgressService;
+  catalog: ContentCatalog;
+  /** Guarda de sessao para POST (preParsing), ja com o limite por usuario do sync. */
+  syncGuard: UserHook;
+  /** Guarda de sessao para GET (preValidation), sem limite por usuario. */
+  readGuard: UserHook;
+  limits: ProgressLimits;
+}
+
+const perMinute = (max: number) => ({ rateLimit: { max, timeWindow: 60_000 } });
+
+/** Registrar DENTRO do escopo `/v1` do app.ts: la existem `req.credential` e a checagem de origem. */
+export function progressRoutes(app: FastifyInstance, opts: ProgressRoutesOptions): void {
+  const { progress, catalog, limits } = opts;
+
+  app.post(
+    '/v1/sync',
+    {
+      bodyLimit: SYNC_MAX_BODY_BYTES,
+      config: perMinute(limits.syncPerIpPerMin),
+      preParsing: [opts.syncGuard],
+    },
+    async (req) => {
+      const body = SyncRequestSchema.parse(req.body);
+      const { response, stats } = await progress.sync(req.authUser, body);
+      // Log so com contagens e codigos: nunca payload, ids de evento nem datas do aluno.
+      req.log.info({ userId: req.authUser.id, ...stats }, 'sync');
+      return SyncResponseSchema.parse(response);
+    },
+  );
+
+  app.get(
+    '/v1/progress',
+    { config: perMinute(limits.readPerIpPerMin), preValidation: [opts.readGuard] },
+    async (req) => {
+      const query = ProgressQuerySchema.parse(req.query);
+      return ProgressResponseSchema.parse(await progress.getProgress(req.authUser, query));
+    },
+  );
+
+  // Conteudo publico (nao ha dado do aluno): cacheavel, validado por ETag = versao do curriculo.
+  app.get('/v1/curriculum', { config: perMinute(limits.readPerIpPerMin) }, async (req, reply) => {
+    const etag = `"${catalog.version}"`;
+    void reply.header('etag', etag);
+    void reply.header('cache-control', 'public, max-age=300');
+    if (req.headers['if-none-match'] === etag) return reply.status(304).send();
+    return CurriculumResponseSchema.parse(catalog.curriculum);
+  });
+}

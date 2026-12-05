@@ -5,24 +5,37 @@ import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { registerCredentials } from './auth/csrf.js';
+import { registerUserGuard } from './auth/guard.js';
 import { createArgon2Hasher } from './auth/password.js';
 import { AuthService } from './auth/service.js';
-import type { AppConfig } from './config.js';
+import { DEFAULT_PROGRESS_CONFIG, type AppConfig } from './config.js';
+import { emptyCatalog, type ContentCatalog } from './content/catalog.js';
 import { mapOracleError } from './db/errors.js';
 import type { Database } from './db/oracle.js';
 import { AppError, codeForStatus, errorBody } from './errors.js';
+import { ProgressService } from './progress/service.js';
+import type { ProgressStore } from './progress/types.js';
 import { createOracleAuthStore } from './repositories/auth-repository.js';
+import { createOracleProgressStore } from './repositories/progress-repository.js';
 import { DEFAULT_AUTH_LIMITS, authRoutes, type AuthLimits } from './routes/auth.js';
+import { progressRoutes } from './routes/progress.js';
 
 export interface BuildAppOptions {
   config: Pick<
     AppConfig,
     'logLevel' | 'readyTimeoutMs' | 'sessionSecret' | 'trustProxy' | 'allowedOrigins'
-  >;
+  > &
+    Partial<Pick<AppConfig, 'progress'>>;
   db: Database;
   /** Injeta um servico de autenticacao pronto (testes de rota sem Oracle). */
   authService?: AuthService;
   authLimits?: AuthLimits;
+  /** Catalogo de conteudo (padrao: vazio; o server.ts carrega de packages/content). */
+  catalog?: ContentCatalog;
+  /** Injeta o store de progresso (testes sem Oracle). */
+  progressStore?: ProgressStore;
+  /** Substitui o relogio do servico de progresso (testes de tempo). */
+  now?: () => Date;
   /** Silencia ou redireciona os logs (testes). */
   logStream?: Writable;
   silent?: boolean;
@@ -112,6 +125,30 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   await app.register(async (v1) => {
     registerCredentials(v1, { allowedOrigins: config.allowedOrigins });
     authRoutes(v1, { auth, limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS });
+
+    const cfg = config.progress ?? DEFAULT_PROGRESS_CONFIG;
+    const catalog = opts.catalog ?? emptyCatalog();
+    const progress = new ProgressService({
+      store: opts.progressStore ?? createOracleProgressStore(db),
+      catalog,
+      rules: {
+        streakBackfillDays: cfg.streakBackfillDays,
+        guestClaimMaxAgeDays: cfg.guestClaimMaxAgeDays,
+      },
+      ...(opts.now ? { now: opts.now } : {}),
+    });
+    const guard = registerUserGuard(v1, auth);
+    progressRoutes(v1, {
+      progress,
+      catalog,
+      syncGuard: guard({ max: cfg.syncPerUserPerMin, windowMs: 60_000 }),
+      readGuard: guard(),
+      limits: {
+        syncPerIpPerMin: cfg.syncPerIpPerMin,
+        syncPerUserPerMin: cfg.syncPerUserPerMin,
+        readPerIpPerMin: 120,
+      },
+    });
   });
 
   app.get('/health', async () => ({ status: 'ok' }));

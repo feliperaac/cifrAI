@@ -36,7 +36,7 @@ export interface AuthRoutesOptions {
   limits: AuthLimits;
 }
 
-function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
+export function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
   void reply.setCookie(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: true,
@@ -46,7 +46,7 @@ function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): 
   });
 }
 
-const clearSessionCookie = (reply: FastifyReply): void => {
+export const clearSessionCookie = (reply: FastifyReply): void => {
   void reply.clearCookie(SESSION_COOKIE, {
     httpOnly: true,
     secure: true,

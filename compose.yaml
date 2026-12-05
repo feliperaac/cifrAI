@@ -42,18 +42,16 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       API_PORT: '3000'
-      ORACLE_HOST: ${ORACLE_HOST:-host.docker.internal}
-      ORACLE_PORT: ${ORACLE_PORT:-1521}
-      ORACLE_SERVICE: ${ORACLE_SERVICE:?defina ORACLE_SERVICE no .env}
-      ORACLE_USER: ${ORACLE_USER:-CIFRAI_APP}
-      ORACLE_PASSWORD: ${ORACLE_PASSWORD:?defina ORACLE_PASSWORD no .env}
+      PG_HOST: postgres
+      PG_PORT: '5432'
+      PG_DATABASE: cifrai
+      PG_USER: cifrai_app
+      PG_PASSWORD: ${PG_APP_PASSWORD:?defina PG_APP_PASSWORD no .env}
       SESSION_SECRET: ${SESSION_SECRET:?defina SESSION_SECRET no .env}
       # Confia no X-Forwarded-For so do Caddy (IP fixo na rede interna, ver networks.internal).
       TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}
       CONTENT_DIR: /app/content/units
-    extra_hosts:
-      - 'host.docker.internal:host-gateway'
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1']
       interval: 10s

@@ -1,0 +1,860 @@
+{
+  "schemaVersion": 1,
+  "courseId": "c01",
+  "id": "u00",
+  "title": "Conhecendo o violão e como segurar",
+  "description": "Partes do violão, postura sentado, posição do polegar e cuidados com mãos e pulsos antes do primeiro som.",
+  "lessons": [
+    {
+      "id": "u00.l01",
+      "title": "As partes do violão",
+      "objective": "Dar nome às principais partes do violão e saber para que serve cada uma.",
+      "category": "concept",
+      "status": "active",
+      "xp": 15,
+      "exerciseCount": 8,
+      "prerequisites": [],
+      "source": {
+        "kind": "original",
+        "title": "Conteúdo original do CifrAI, inspirado em princípios de Carlevaro e Tárrega",
+        "reference": "Adaptação com redação própria (relaxamento, peso do braço, postura) de Abel Carlevaro, obra protegida: só conceitos, sem trechos nem exercícios; e da tradição de Francisco Tárrega. Para violão de aço. A revisar por professor.",
+        "license": "Original CifrAI"
+      },
+      "exercises": [
+        {
+          "id": "u00.l01.e01",
+          "type": "multiple_choice",
+          "prompt": "Qual parte do violão tem as casas e os trastes?",
+          "explanation": "O braço é a parte comprida. Nele ficam as casas (os espaços) separadas pelos trastes (as barrinhas de metal).",
+          "options": [
+            {
+              "id": "o1",
+              "text": "O braço"
+            },
+            {
+              "id": "o2",
+              "text": "O tampo"
+            },
+            {
+              "id": "o3",
+              "text": "O cavalete"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l01.e02",
+          "type": "multiple_choice",
+          "prompt": "Onde ficam as tarraxas, que servem para afinar?",
+          "explanation": "As tarraxas ficam na cabeça (ou mão), na ponta do braço. Girando cada uma, você estica ou afrouxa a corda.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Na cabeça do violão"
+            },
+            {
+              "id": "o2",
+              "text": "Perto do buraco"
+            },
+            {
+              "id": "o3",
+              "text": "No fundo"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l01.e03",
+          "type": "multiple_choice",
+          "prompt": "Como se chama o buraco redondo no meio do corpo?",
+          "explanation": "É a boca (ou roseta ao redor dela). Ela deixa o som do corpo sair.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Boca"
+            },
+            {
+              "id": "o2",
+              "text": "Traste"
+            },
+            {
+              "id": "o3",
+              "text": "Pestana"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l01.e04",
+          "type": "multiple_choice",
+          "prompt": "Onde as cordas ficam presas na parte de baixo do tampo?",
+          "explanation": "O cavalete segura as cordas no tampo. No violão de aço, elas ficam presas nele por pinos.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "No cavalete"
+            },
+            {
+              "id": "o2",
+              "text": "Na pestana"
+            },
+            {
+              "id": "o3",
+              "text": "Na tarraxa"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l01.e05",
+          "type": "match_pairs",
+          "prompt": "Ligue cada parte à sua função.",
+          "explanation": "Cada parte tem um trabalho. Você vai usar todas nas próximas lições.",
+          "pairs": [
+            {
+              "left": "Tarraxa",
+              "right": "Afina a corda"
+            },
+            {
+              "left": "Traste",
+              "right": "Marca a nota ao apertar a corda"
+            },
+            {
+              "left": "Boca",
+              "right": "Deixa o som sair"
+            },
+            {
+              "left": "Cavalete",
+              "right": "Prende as cordas no tampo"
+            }
+          ]
+        },
+        {
+          "id": "u00.l01.e06",
+          "type": "order",
+          "prompt": "Coloque as partes na ordem, da ponta do braço até o fundo do corpo.",
+          "hint": "Siga o caminho da corda: ela sai da tarraxa e termina no cavalete.",
+          "explanation": "A cabeça fica na ponta. Depois vem o braço, a boca no meio do corpo e o cavalete mais embaixo.",
+          "items": ["Cabeça", "Braço", "Boca", "Cavalete"]
+        },
+        {
+          "id": "u00.l01.e07",
+          "type": "multiple_choice",
+          "prompt": "Este violão tem cordas de aço. Como você deve tratar as pontas dos dedos nas primeiras semanas?",
+          "explanation": "Os calos vêm devagar, com prática curta e regular. Forçar machuca e atrasa o aprendizado.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Com paciência: podem ficar sensíveis, e isso passa aos poucos"
+            },
+            {
+              "id": "o2",
+              "text": "Apertando bem forte para criar calos rápido"
+            },
+            {
+              "id": "o3",
+              "text": "Tocando por horas sem parar"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l01.e08",
+          "type": "multiple_choice",
+          "prompt": "Qual lado do tampo deve ficar de frente para o seu corpo?",
+          "explanation": "As costas do corpo encostam na sua barriga e no peito. A boca fica virada para a frente.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "As costas do violão encostam em você"
+            },
+            {
+              "id": "o2",
+              "text": "A boca fica virada para o seu peito"
+            },
+            {
+              "id": "o3",
+              "text": "O braço fica apontado para baixo"
+            }
+          ],
+          "correctOptionId": "o1"
+        }
+      ]
+    },
+    {
+      "id": "u00.l02",
+      "title": "Sentar e segurar o violão",
+      "objective": "Sentar com a coluna confortável e apoiar o violão sem tensão nos ombros.",
+      "category": "technique",
+      "status": "active",
+      "xp": 20,
+      "exerciseCount": 8,
+      "prerequisites": ["u00.l01"],
+      "safetyNotice": "Faça pausas a cada 10 minutos. Solte as mãos e sacuda os braços. Se sentir dor nos dedos, no pulso ou no antebraço, pare. Cansaço leve é normal; dor não é.",
+      "source": {
+        "kind": "original",
+        "title": "Conteúdo original do CifrAI, inspirado em princípios de Carlevaro e Tárrega",
+        "reference": "Adaptação com redação própria (relaxamento, peso do braço, postura) de Abel Carlevaro, obra protegida: só conceitos, sem trechos nem exercícios; e da tradição de Francisco Tárrega. Para violão de aço. A revisar por professor.",
+        "license": "Original CifrAI"
+      },
+      "exercises": [
+        {
+          "id": "u00.l02.e01",
+          "type": "multiple_choice",
+          "prompt": "Para começar, qual é a melhor forma de sentar?",
+          "explanation": "Uma cadeira firme deixa o violão livre e a coluna sem esforço. Sofá afunda, e curvar as costas cansa rápido.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Numa cadeira sem braços, com a coluna alta e sem esforço"
+            },
+            {
+              "id": "o2",
+              "text": "Deitado no sofá"
+            },
+            {
+              "id": "o3",
+              "text": "Encolhido, olhando para o braço"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l02.e02",
+          "type": "multiple_choice",
+          "prompt": "Onde apoiar a curva do corpo do violão?",
+          "hint": "Se o violão escorrega, tente um apoio de pé ou ajuste a altura da cadeira.",
+          "explanation": "Apoie o violão numa coxa. O corpo se mantém firme e as mãos ficam livres para tocar.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Numa coxa, na posição em que o violão fique firme e confortável"
+            },
+            {
+              "id": "o2",
+              "text": "Em cima de uma mesa"
+            },
+            {
+              "id": "o3",
+              "text": "Só nas mãos, sem apoio"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l02.e03",
+          "type": "order",
+          "prompt": "Ordene os passos para se preparar.",
+          "explanation": "Primeiro o corpo, depois o instrumento. Soltar os ombros no fim ajuda a notar tensão que você nem percebeu.",
+          "items": [
+            "Sente com os pés no chão",
+            "Apoie o violão na coxa",
+            "Encoste as costas do violão no peito",
+            "Solte os ombros e respire"
+          ]
+        },
+        {
+          "id": "u00.l02.e04",
+          "type": "multiple_choice",
+          "prompt": "Seus ombros estão subindo até as orelhas. O que fazer?",
+          "explanation": "Ombros altos cansam o pescoço e o braço. Solte e respire; o peso do braço deve apoiar, não forçar.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Soltá-los devagar, expirando"
+            },
+            {
+              "id": "o2",
+              "text": "Segurar assim: é normal"
+            },
+            {
+              "id": "o3",
+              "text": "Apertar mais o violão"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l02.e05",
+          "type": "multiple_choice",
+          "prompt": "O braço do violão deve apontar para:",
+          "explanation": "Uma leve inclinação para cima deixa o pulso da mão esquerda mais reto. Ajuste até sentir conforto.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Levemente para cima, na altura confortável"
+            },
+            {
+              "id": "o2",
+              "text": "Reto para baixo"
+            },
+            {
+              "id": "o3",
+              "text": "Reto para o teto"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l02.e06",
+          "type": "multiple_choice",
+          "prompt": "Você sente dor forte no pescoço ao tocar. O que fazer?",
+          "explanation": "Dor é sinal para parar. Revise a postura e descanse. Se a dor voltar, procure um profissional de saúde.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Parar, soltar o corpo e revisar a postura"
+            },
+            {
+              "id": "o2",
+              "text": "Continuar até acostumar"
+            },
+            {
+              "id": "o3",
+              "text": "Tocar mais rápido para terminar logo"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l02.e07",
+          "type": "multiple_choice",
+          "prompt": "Para que serve um pequeno apoio de pé (banquinho)?",
+          "explanation": "Com o pé um pouco mais alto, o violão fica numa altura melhor. É opcional; use se ajudar.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Ajudar a erguer o violão sem curvar as costas"
+            },
+            {
+              "id": "o2",
+              "text": "Deixar a perna cansada"
+            },
+            {
+              "id": "o3",
+              "text": "Fazer barulho"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l02.e08",
+          "type": "practice_timer",
+          "prompt": "Prática fora da tela: sente, apoie o violão e fique 30 segundos respirando, com ombros soltos. Não precisa tocar.",
+          "hint": "Mantenha os pés no chão e o pescoço comprido.",
+          "explanation": "Sentir o corpo solto antes de tocar é a base de tudo. Se faltou conforto, ajuste a cadeira e tente de novo.",
+          "durationSeconds": 30
+        }
+      ]
+    },
+    {
+      "id": "u00.l03",
+      "title": "Posição do polegar e dedos curvos",
+      "objective": "Colocar o polegar atrás do braço, relaxado, e curvar os dedos sobre as cordas.",
+      "category": "technique",
+      "status": "active",
+      "xp": 25,
+      "exerciseCount": 9,
+      "prerequisites": ["u00.l02"],
+      "safetyNotice": "Faça pausas a cada 10 minutos. Solte as mãos e sacuda os braços. Se sentir dor nos dedos, no pulso ou no antebraço, pare. Cansaço leve é normal; dor não é.",
+      "source": {
+        "kind": "original",
+        "title": "Conteúdo original do CifrAI, inspirado em princípios de Carlevaro e Tárrega",
+        "reference": "Adaptação com redação própria (relaxamento, peso do braço, postura) de Abel Carlevaro, obra protegida: só conceitos, sem trechos nem exercícios; e da tradição de Francisco Tárrega. Para violão de aço. A revisar por professor.",
+        "license": "Original CifrAI"
+      },
+      "exercises": [
+        {
+          "id": "u00.l03.e01",
+          "type": "multiple_choice",
+          "prompt": "Onde fica o polegar da mão esquerda?",
+          "explanation": "O polegar fica atrás do braço, como um apoio leve. Os dedos fazem o trabalho na frente.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Atrás do braço, mais ou menos na altura do dedo 1 e 2"
+            },
+            {
+              "id": "o2",
+              "text": "Em cima das cordas"
+            },
+            {
+              "id": "o3",
+              "text": "Apertando a lateral do braço"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l03.e02",
+          "type": "multiple_choice",
+          "prompt": "Quanta força o polegar deve fazer?",
+          "hint": "Pense: o braço pesa, o polegar só acompanha.",
+          "explanation": "Apertar o braço em pinça gasta energia e dói. O apoio leve, com o peso do braço, é mais saudável.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Pouca: ele só apoia, como quem segura um passarinho"
+            },
+            {
+              "id": "o2",
+              "text": "O máximo possível"
+            },
+            {
+              "id": "o3",
+              "text": "Nenhuma: nem encosta"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l03.e03",
+          "type": "multiple_choice",
+          "prompt": "Como ficam os dedos ao apertar uma corda?",
+          "explanation": "Dedos curvos usam a ponta do dedo e não encostam nas cordas vizinhas. Assim o som sai limpo.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Curvos, com a ponta do dedo sobre a corda"
+            },
+            {
+              "id": "o2",
+              "text": "Retos, com a barriga do dedo deitada"
+            },
+            {
+              "id": "o3",
+              "text": "Dobrados para trás"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l03.e04",
+          "type": "multiple_choice",
+          "prompt": "O que acontece se o dedo ficar deitado sobre as cordas?",
+          "explanation": "A barriga do dedo encosta nas outras cordas e abafa o som. Curve o dedo para só a ponta tocar.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Ele abafa corda vizinha e o som sai chiado"
+            },
+            {
+              "id": "o2",
+              "text": "O som fica mais bonito"
+            },
+            {
+              "id": "o3",
+              "text": "Nada muda"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l03.e05",
+          "type": "multiple_choice",
+          "prompt": "Como deve estar o pulso da mão esquerda?",
+          "explanation": "Pulso torto força o tendão. Se precisar dobrar muito, mude a altura do braço do violão.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Reto e solto, sem dobrar muito"
+            },
+            {
+              "id": "o2",
+              "text": "Dobrado para dentro, bem torto"
+            },
+            {
+              "id": "o3",
+              "text": "Pulso duro, travado"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l03.e06",
+          "type": "match_pairs",
+          "prompt": "Ligue o erro ao ajuste.",
+          "explanation": "Cada ajuste tem uma causa simples. Corrigir cedo evita dor depois.",
+          "pairs": [
+            {
+              "left": "Polegar em pinça apertando",
+              "right": "Soltar e apoiar leve"
+            },
+            {
+              "left": "Dedo deitado",
+              "right": "Curvar a ponta do dedo"
+            },
+            {
+              "left": "Pulso muito dobrado",
+              "right": "Ajustar o ângulo do braço"
+            }
+          ]
+        },
+        {
+          "id": "u00.l03.e07",
+          "type": "multiple_choice",
+          "prompt": "Você sente a mão esquerda cansada e um pouco dolorida. O que fazer?",
+          "explanation": "Dor não é treino. Descanse; se voltar sempre, reduza o tempo e consulte um profissional.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Parar, sacudir a mão e só voltar sem dor"
+            },
+            {
+              "id": "o2",
+              "text": "Apertar mais para fortalecer"
+            },
+            {
+              "id": "o3",
+              "text": "Ignorar e tocar mais 30 minutos"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l03.e08",
+          "type": "practice_timer",
+          "prompt": "Prática fora da tela: com o violão apoiado, posicione o polegar atrás do braço e curve os dedos sobre uma corda, sem apertar. Fique 30 segundos, soltando a mão.",
+          "hint": "Sem tocar notas ainda: só sinta a mão leve.",
+          "explanation": "Você treinou a posição, não a força. Se a mão doeu, pare e relaxe.",
+          "durationSeconds": 30
+        },
+        {
+          "id": "u00.l03.e09",
+          "type": "practice_timer",
+          "prompt": "Prática fora da tela: solte e sacuda as duas mãos por 15 segundos. Depois repita a posição do polegar.",
+          "explanation": "Soltar a mão entre as tentativas é parte do treino.",
+          "durationSeconds": 15
+        }
+      ]
+    },
+    {
+      "id": "u00.l04",
+      "title": "Cuidar de mãos, unhas e rotina",
+      "objective": "Montar uma rotina curta de prática com pausas e saber quando parar.",
+      "category": "technique",
+      "status": "active",
+      "xp": 20,
+      "exerciseCount": 8,
+      "prerequisites": ["u00.l03"],
+      "safetyNotice": "Faça pausas a cada 10 minutos. Solte as mãos e sacuda os braços. Se sentir dor nos dedos, no pulso ou no antebraço, pare. Cansaço leve é normal; dor não é.",
+      "source": {
+        "kind": "original",
+        "title": "Conteúdo original do CifrAI, inspirado em princípios de Carlevaro e Tárrega",
+        "reference": "Adaptação com redação própria (relaxamento, peso do braço, postura) de Abel Carlevaro, obra protegida: só conceitos, sem trechos nem exercícios; e da tradição de Francisco Tárrega. Para violão de aço. A revisar por professor.",
+        "license": "Original CifrAI"
+      },
+      "exercises": [
+        {
+          "id": "u00.l04.e01",
+          "type": "multiple_choice",
+          "prompt": "Quanto tempo de prática é bom para começar?",
+          "explanation": "Pouco e sempre vale mais que muito de uma vez. O corpo se adapta devagar.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Sessões curtas, de 10 a 15 minutos, mais de uma vez por dia se quiser"
+            },
+            {
+              "id": "o2",
+              "text": "Duas horas seguidas"
+            },
+            {
+              "id": "o3",
+              "text": "Só uma vez por mês"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l04.e02",
+          "type": "multiple_choice",
+          "prompt": "O que fazer a cada 10 minutos?",
+          "explanation": "A pausa evita tensão acumulada e deixa a atenção mais afiada.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Uma pausa curta para soltar mãos e ombros"
+            },
+            {
+              "id": "o2",
+              "text": "Nada, é só continuar"
+            },
+            {
+              "id": "o3",
+              "text": "Tocar mais forte"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l04.e03",
+          "type": "multiple_choice",
+          "prompt": "Qual é um sinal de que você deve parar?",
+          "explanation": "Sensibilidade leve nas pontas é comum no início. Dor nas articulações ou nos tendões pede parada.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Dor nos dedos, no pulso ou no antebraço"
+            },
+            {
+              "id": "o2",
+              "text": "Um pouco de sensibilidade na ponta do dedo"
+            },
+            {
+              "id": "o3",
+              "text": "Vontade de beber água"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l04.e04",
+          "type": "multiple_choice",
+          "prompt": "Como devem estar as unhas da mão esquerda (a que aperta as casas)?",
+          "explanation": "Unhas curtas deixam a ponta do dedo apertar a corda direito. Na mão direita, o comprimento depende do jeito de tocar; comece com unhas curtas.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Curtas, para o dedo apertar sem tropeçar"
+            },
+            {
+              "id": "o2",
+              "text": "Compridas para ajudar"
+            },
+            {
+              "id": "o3",
+              "text": "Tanto faz"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l04.e05",
+          "type": "order",
+          "prompt": "Monte uma rotina curta de prática.",
+          "explanation": "Começar solto e terminar alongando cuida do corpo. Esse ciclo vira hábito.",
+          "items": [
+            "Soltar mãos e ombros",
+            "Sentar e posicionar o polegar",
+            "Praticar 10 minutos",
+            "Pausa e alongar suavemente"
+          ]
+        },
+        {
+          "id": "u00.l04.e06",
+          "type": "multiple_choice",
+          "prompt": "A dor passou no mesmo dia depois de parar. Quando voltar?",
+          "explanation": "Volte sem dor e reduza o tempo. Se a dor reaparecer sempre, procure um profissional de saúde.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Quando estiver sem dor, com sessões mais curtas"
+            },
+            {
+              "id": "o2",
+              "text": "Na hora, mais forte"
+            },
+            {
+              "id": "o3",
+              "text": "Nunca mais"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l04.e07",
+          "type": "multiple_choice",
+          "prompt": "Para ouvir a si mesmo e evitar tensão, o que ajuda?",
+          "explanation": "Respirar solta o corpo. Velocidade vem depois, com técnica leve.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Respirar fundo e tocar devagar"
+            },
+            {
+              "id": "o2",
+              "text": "Prender a respiração"
+            },
+            {
+              "id": "o3",
+              "text": "Tocar o mais rápido possível"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l04.e08",
+          "type": "practice_timer",
+          "prompt": "Prática fora da tela: faça um alongamento suave dos pulsos e dedos por 30 segundos. Sem forçar nem sentir dor.",
+          "hint": "Estique o braço com a palma para cima e puxe os dedos de leve com a outra mão.",
+          "explanation": "Alongar leve ajuda a descansar. Se algo doer, pare.",
+          "durationSeconds": 30
+        }
+      ]
+    },
+    {
+      "id": "u00.l05",
+      "title": "Revisão: conhecendo e segurando o violão",
+      "objective": "Rever partes do violão, postura e cuidados com o corpo.",
+      "category": "review",
+      "status": "active",
+      "xp": 20,
+      "exerciseCount": 8,
+      "prerequisites": ["u00.l01", "u00.l02", "u00.l03", "u00.l04"],
+      "safetyNotice": "Faça pausas a cada 10 minutos. Solte as mãos e sacuda os braços. Se sentir dor nos dedos, no pulso ou no antebraço, pare. Cansaço leve é normal; dor não é.",
+      "source": {
+        "kind": "original",
+        "title": "Conteúdo original do CifrAI, inspirado em princípios de Carlevaro e Tárrega",
+        "reference": "Adaptação com redação própria (relaxamento, peso do braço, postura) de Abel Carlevaro, obra protegida: só conceitos, sem trechos nem exercícios; e da tradição de Francisco Tárrega. Para violão de aço. A revisar por professor.",
+        "license": "Original CifrAI"
+      },
+      "exercises": [
+        {
+          "id": "u00.l05.e01",
+          "type": "multiple_choice",
+          "prompt": "Qual parte tem as tarraxas?",
+          "explanation": "As tarraxas ficam na cabeça. Servem para afinar as cordas.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "A cabeça"
+            },
+            {
+              "id": "o2",
+              "text": "O cavalete"
+            },
+            {
+              "id": "o3",
+              "text": "A boca"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l05.e02",
+          "type": "multiple_choice",
+          "prompt": "Onde as cordas ficam presas no tampo?",
+          "explanation": "O cavalete prende as cordas no tampo.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "No cavalete"
+            },
+            {
+              "id": "o2",
+              "text": "Na cabeça"
+            },
+            {
+              "id": "o3",
+              "text": "No braço"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l05.e03",
+          "type": "multiple_choice",
+          "prompt": "Como deve estar o polegar da mão esquerda?",
+          "explanation": "Um apoio leve atrás do braço deixa os dedos livres.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Atrás do braço, relaxado"
+            },
+            {
+              "id": "o2",
+              "text": "Apertando em pinça"
+            },
+            {
+              "id": "o3",
+              "text": "Por cima das cordas"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l05.e04",
+          "type": "multiple_choice",
+          "prompt": "Como ficam os dedos ao apertar a corda?",
+          "explanation": "A ponta do dedo toca só a corda certa.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Curvos, com a ponta sobre a corda"
+            },
+            {
+              "id": "o2",
+              "text": "Deitados"
+            },
+            {
+              "id": "o3",
+              "text": "Dobrados para trás"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l05.e05",
+          "type": "match_pairs",
+          "prompt": "Ligue cada situação à atitude.",
+          "explanation": "Cuidar do corpo é parte do aprender.",
+          "pairs": [
+            {
+              "left": "Dor nos dedos",
+              "right": "Parar e descansar"
+            },
+            {
+              "left": "Ombros subindo",
+              "right": "Soltar e respirar"
+            },
+            {
+              "left": "10 minutos de prática",
+              "right": "Fazer uma pausa curta"
+            }
+          ]
+        },
+        {
+          "id": "u00.l05.e06",
+          "type": "order",
+          "prompt": "Ordene o começo de cada prática.",
+          "explanation": "O corpo vem primeiro; só depois entram os dedos nas cordas.",
+          "items": [
+            "Sentar com os pés no chão",
+            "Apoiar o violão",
+            "Soltar ombros e mãos",
+            "Posicionar o polegar"
+          ]
+        },
+        {
+          "id": "u00.l05.e07",
+          "type": "multiple_choice",
+          "prompt": "Unhas da mão esquerda devem estar:",
+          "explanation": "Curtas deixam o dedo apertar sem tropeçar.",
+          "options": [
+            {
+              "id": "o1",
+              "text": "Curtas"
+            },
+            {
+              "id": "o2",
+              "text": "Compridas"
+            },
+            {
+              "id": "o3",
+              "text": "Pintadas"
+            }
+          ],
+          "correctOptionId": "o1"
+        },
+        {
+          "id": "u00.l05.e08",
+          "type": "practice_timer",
+          "prompt": "Prática fora da tela: sente, apoie o violão, solte os ombros e posicione o polegar. Fique 30 segundos assim.",
+          "explanation": "Você juntou postura e posição da mão. É a base das próximas unidades.",
+          "durationSeconds": 30
+        }
+      ]
+    }
+  ]
+}

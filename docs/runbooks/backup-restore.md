@@ -31,7 +31,7 @@ confere com `pg_restore --list`, criptografa, grava `cifrai-<UTC>.dump.age` (600
 aplica retenção (só depois do sucesso) e chama o hook de envio. Antes de **toda migração em prod**, rode-o.
 
 Verificação: a última linha impressa é o caminho do arquivo; `cd backups && sha256sum -c cifrai-*.dump.age.sha256` dá `OK`;
-confirme a cópia fora da VM (`rclone ls remoto:cifrai`). Agendamento (cron, `crontab -e`): `15 3 * * * cd /caminho/cifrai && BACKUP_AGE_RECIPIENT=... infra/scripts/backup.sh >> backups/backup.log 2>&1`.
+confirme a cópia fora da VM (`rclone ls remoto:cifrai`). Agendamento: unit/timer systemd em `infra/systemd/` (ver `backup-agendado.md`).
 
 ## 3. Restaurar (teste periódico: faça pelo menos mensalmente)
 Padrão seguro: Postgres descartável (container próprio, `--network none`, sem porta, removido ao final). Não mexe no stack.

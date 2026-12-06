@@ -60,6 +60,14 @@ efêmero e por cima de `cifrai` (`--force-overwrite`) e compara contagens, MD5 p
 `db/tests/app-privileges.mjs`. Com `age` no PATH testa também o caminho criptografado; sem ele imprime `NAO TESTADO`. Não faz parte de `pnpm validate`
 nem do CI. Procedimentos: `docs/runbooks/backup-restore.md`.
 
+## Deploy e rollback (prova do `compose.prod.yaml`)
+`infra/scripts/test-deploy.sh` sobe um stack prod-like efêmero (projeto `cifrai-deploytest`, sub-rede 172.31.248.0/24, portas 18080/18443 só em 127.0.0.1,
+senhas aleatórias, `down -v` e remoção das tags de teste ao final; não toca no stack dev nem no `.env`). Constrói api/web (target prod) como
+`ghcr.io/feliperaac/cifrai-{api,web}:test-a` e `:test-b` (`SKIP_BUILD=1` reaproveita). Prova: `config -q` e `IMAGE_TAG` obrigatória; sem latest/build/bind mount de código;
+`--dry-run`; deploy A, aborto do deploy B com backup falhando (migrate não roda, estado intacto), deploy B com backup e upload simulados, rollback para A (dados preservados);
+healthy, `/api/ready` e `/`; `read_only`/`cap_drop`/`no-new-privileges`; etapa 9 do backup agendado (`systemd-analyze verify` e `backup.sh` com o ambiente do unit).
+Com `age` no PATH testa o caminho criptografado; sem ele imprime `NAO TESTADO`. Não faz parte de `pnpm validate` nem do CI. Procedimentos: `docs/runbooks/deploy.md` e `docs/runbooks/backup-agendado.md`.
+
 ## CI (GitHub Actions)
 
 Workflow: `.github/workflows/ci.yml`. Dispara em push e pull_request para `main` e manualmente (`workflow_dispatch`).
@@ -75,5 +83,5 @@ Fuso dos jobs: `TZ=America/Rio_Branco`; o cron do Actions seria UTC (não há `s
 - **Ver o resultado**: aba Actions do repositório, run "CI"; o bloco `RESUMO DA VALIDACAO` aparece no log do passo `pnpm validate`.
 - **Tag da imagem**: `git SHA completo do commit` (ex.: `ghcr.io/feliperaac/cifrai-api:<40 caracteres>`), sem `latest`.
   Build uma vez, promove a mesma imagem: dev e prod usam a mesma tag, mudando só variáveis de ambiente. Para implantar:
-  `infra/scripts/deploy.sh <ENV> <SHA>` (futuro).
+  `infra/scripts/deploy.sh <ENV> git-<SHA>` (ver `docs/runbooks/deploy.md`).
 - Configuração no GitHub: ver o relatório da F0-09 (Settings > Actions > Workflow permissions e visibilidade do pacote GHCR).

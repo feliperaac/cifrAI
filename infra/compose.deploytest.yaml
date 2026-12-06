@@ -1,0 +1,16 @@
+# Override do teste de deploy (infra/scripts/test-deploy.sh, projeto cifrai-deploytest), usado SOBRE compose.yaml + compose.prod.yaml:
+# sub-rede propria (172.31.248.0/24; o stack dev usa .250 e os testes de banco .249) e portas altas so em 127.0.0.1,
+# para nao tocar em 80/443/8088/8443/5432 do host.
+services:
+  proxy:
+    ports: !override
+      - '127.0.0.1:${HTTP_PORT}:80'
+      - '127.0.0.1:${HTTPS_PORT}:443'
+    networks: !override
+      internal:
+        ipv4_address: 172.31.248.10
+networks:
+  internal:
+    ipam:
+      config: !override
+        - subnet: 172.31.248.0/24

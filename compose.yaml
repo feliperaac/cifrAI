@@ -95,6 +95,7 @@ services:
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
       DEFAULT_SNI: ${DEFAULT_SNI:-localhost}
+      TLS_MODE: ${TLS_MODE:-internal}
       TRUSTED_EDGE_PROXIES: ${TRUSTED_EDGE_PROXIES:-192.168.20.203/32}
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config

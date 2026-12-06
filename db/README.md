@@ -46,12 +46,21 @@ Todas as de progresso tem FK `user_id -> users(id) ON DELETE CASCADE`.
 - Exclusao de conta (LGPD): somente `DELETE FROM users WHERE id = $1`; o cascade roda com os direitos do dono e apaga `progress_events`
   sem o app ter `DELETE` nela (provado em `db/tests/progress-model.mjs`).
 
-## Suite de administracao (V012..V015, ADR-0007)
+## Suite de administracao (V012..V016, ADR-0007)
 - V012: `users.disabled_at`/`deletion_scheduled_for`, `user_progress_state.progress_epoch`, `user_auth_events`, `sync_batches` (app so INSERT; FK `user_id` `ON DELETE SET NULL`).
 - V013: `progress_resets`, `progress_events_archive` (marca `orphaned_by_reset`), `deletion_ledger` (HMAC-SHA256 do `user_id`, nunca o UUID).
 - V014: `admin_accounts`, `admin_sessions`, `admin_audit_log` (append-only: gatilhos barram UPDATE/DELETE/TRUNCATE ate para o dono; gatilho de insercao calcula `chain_seq`/`prev_hash`/`row_hash` sob `pg_advisory_xact_lock`; `admin_audit_hash(r)` recalcula).
 - V015: views `admin_v_*` (sem `password_hash`, `google_sub`, `token_hash`, `birth_date`), unica leitura do `cifrai_backoffice` (papel: `docs/runbooks/papel-backoffice.md`). Excecao a "sem GRANT": `GRANT` condicional ao papel existir; `lib/backoffice-grants.sql` reaplica.
 - Todas as tabelas e views administrativas tem `REVOKE ALL FROM cifrai_app` (default privileges tratam view como tabela). Teste: `db/tests/admin-privileges.mjs`.
+
+## Funcoes SECURITY DEFINER (V016, F1-26.2)
+Regras: `SET search_path = pg_catalog, pg_temp`, objetos `cifrai.*` qualificados, sem SQL dinamico, `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE` so ao papel certo, acao + auditoria na mesma transacao (sem bloco `EXCEPTION`). Dono: `cifrai_mig`.
+- `bo_*` (so `cifrai_backoffice`; grant na V016 se o papel existe, senao `lib/backoffice-grants.sql`): acoes `bo_revoke_sessions`, `bo_disable_user`, `bo_enable_user`, `bo_reset_progress`, `bo_undo_progress_reset`, `bo_schedule_deletion`, `bo_cancel_deletion` (assinatura `admin, sessao, alvo, motivo, request_id, ip, ua`; exigem sessao valida, role owner, step-up <= 5 min, motivo 10..500; retornam `jsonb {ok, code?}` e auditam ate as recusas); `bo_record_read`; sistema: `bo_execute_deletion(user, hmac, versao_chave, request_id)`, `bo_purge_expired_logs(request_id)`; login: `bo_login_lookup`, `bo_login_record_attempt`, `bo_totp_accept_step`, `bo_recovery_code_consume`, `bo_session_create/validate/revoke/stepup`, `bo_account_create/activate`.
+- `sync_*` (so `cifrai_app`): `sync_get_reset_state`, `sync_archived_event_ids`, `sync_archive_orphan_events` (contrato para a F1-26.3 no cabecalho da secao 6 da V016).
+- `int_*`: auxiliares internas, sem `EXECUTE` para ninguem.
+- SQLSTATE proprios: `CA001` auditoria imutavel, `CA110` desfecho de login invalido, `CA201`/`CA202` lote de orfaos, `CA301` HMAC invalido.
+- Auditoria: `row_hash` cobre `pii_digest` (nao `reason`/`details`); o expurgo LGPD so passa por funcao DEFINER chamada por outro papel. Colunas novas: `users.deletion_requested_at/deletion_source`, `user_progress_state.rebuild_pending`.
+- Teste: `db/tests/admin-functions.mjs` (varredura de `pg_proc`, privilegios, login, recusas, reset/desfazer, purga, exclusao, erro forcado). So em Postgres efemero: grava linhas na auditoria (imutavel).
 
 ## Testes (contra um Postgres com as migracoes aplicadas)
 O driver `pg` e devDependency de `apps/api` (os scripts o resolvem de la, tambem a partir do host). Variaveis padrao do `pg`:

@@ -109,7 +109,7 @@ derrubar_stack() {
 limpar_stub_db() {
   # O bind mount de arquivo cria um stub vazio (root) em apps/api/scripts; remover se vazio.
   local nome stub
-  for nome in app-privileges progress-model admin-privileges; do
+  for nome in app-privileges progress-model admin-privileges admin-functions; do
     stub="$RAIZ/apps/api/scripts/$nome.mjs"
     if [ -e "$stub" ] && [ ! -s "$stub" ]; then rm -f "$stub" 2>/dev/null || true; fi
   done
@@ -222,6 +222,13 @@ db_admin_privilegios() { # conecta como cifrai_app, cifrai_mig e cifrai_backoffi
     -v "./db/tests/admin-privileges.mjs:/repo/apps/api/scripts/admin-privileges.mjs:ro" \
     api node scripts/admin-privileges.mjs
 }
+db_admin_funcoes() { # funcoes SECURITY DEFINER (F1-26.2): mesmas senhas efemeras; grava linhas na auditoria (so em Postgres efemero)
+  dbcompose run --rm --no-deps \
+    -e PGHOST=postgres -e PGPORT=5432 -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" \
+    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" \
+    -v "./db/tests/admin-functions.mjs:/repo/apps/api/scripts/admin-functions.mjs:ro" \
+    api node scripts/admin-functions.mjs
+}
 db_progresso() { db_node progress-model; }
 db_integracao() {
   dbcompose run --rm --no-deps -e RUN_DB_TESTS=1 \
@@ -282,6 +289,7 @@ if [ "$COM_DB" -eq 1 ] && [ "$FALHOU" -eq 0 ]; then
     [ "$FALHOU" -ne 0 ] || etapa "db flyway migrate/validate" db_flyway
     [ "$FALHOU" -ne 0 ] || etapa "db app-privileges" db_privilegios
     [ "$FALHOU" -ne 0 ] || etapa "db admin-privileges" db_admin_privilegios
+    [ "$FALHOU" -ne 0 ] || etapa "db admin-functions" db_admin_funcoes
     [ "$FALHOU" -ne 0 ] || etapa "db progress-model" db_progresso
     [ "$FALHOU" -ne 0 ] || etapa "db integracao da API" db_integracao
     derrubar_db

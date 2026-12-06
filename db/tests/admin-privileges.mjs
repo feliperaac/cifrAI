@@ -361,7 +361,7 @@ const fns = (
   )
 ).rows;
 check(
-  'toda funcao SECURITY DEFINER fixa o search_path (hoje: nenhuma)',
+  'toda funcao SECURITY DEFINER fixa o search_path',
   fns.every((f) => (f.proconfig ?? []).some((c) => c.startsWith('search_path='))),
   JSON.stringify(fns),
 );

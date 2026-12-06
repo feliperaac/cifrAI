@@ -1,6 +1,6 @@
 # ADR-0007: Suíte de administração web e exclusão de conta pelo usuário
 
-Status: aceito em 2026-12-06 (decisões do usuário abaixo; a segunda opinião do Gemini está na última seção). Implementação ainda não começou.
+Status: aceito em 2026-12-06 (decisões do usuário abaixo; a segunda opinião do Gemini está na última seção). Implementação em andamento (F1-26.1 e F1-26.2 no banco).
 Data: 2026-12-06
 Relacionados: ADR-0002 (log de eventos, projeções, convidado; este ADR emenda o protocolo de sync), ADR-0004 (sessão, CSRF, rate limit), ADR-0005 (papéis do banco), ADR-0006 (Google, idade, consentimento), F5-06 (LGPD, privacidade), F1-26, F1-27
 
@@ -13,6 +13,15 @@ Tomadas pelo usuário depois da segunda opinião do Gemini ("sigo com seus ponto
 3. **Reset de progresso sem perda de eventos offline:** o `sync` recusado por `PROGRESS_RESET` não descarta o que o cliente produziu offline. O servidor guarda esses eventos em `progress_events_archive` com a marca `orphaned_by_reset`, e o cliente só limpa cache e fila depois da confirmação do servidor. Se o reset for desfeito, os órfãos entram na conciliação.
 4. **LGPD:** o `deletion_ledger` guarda `HMAC(user_id, segredo rotacionável)`, nunca o UUID; depois da exclusão, o payload bruto da auditoria é expurgado e fica só a ação abstrata (base: exercício regular de direitos, LGPD art. 7º, VI). Os prazos (90 dias de logs, 5 anos de auditoria, 30 dias de backup) seguem como proposta até validação jurídica (F5-06).
 5. **Hash encadeado da auditoria: mantido**, além do `REVOKE` e do gatilho, e conferido no backup. A exportação diária da auditoria para armazenamento imutável fica como melhoria opcional.
+
+### Notas de implementação da F1-26.2 (2026-12-06, `postgres-db`; prevalecem sobre o texto abaixo)
+
+- **Desvio aceito (F1-26.1): FK `ON DELETE SET NULL` em `user_auth_events.user_id` e `sync_batches.user_id`** (a decisão 5 dizia "sem FK"). Motivo: é a rede de segurança LGPD. Se a conta sumir por um `DELETE FROM users` comum (caminho do próprio usuário, F1-27, ou manutenção), as linhas deixam de apontar para alguém sem depender de a rotina de exclusão ter anonimizado antes. Custo: uma checagem de FK por INSERT e o índice `user_id` já existente. `ip` e `user_agent` continuam sendo anonimizados por `bo_execute_deletion` (a FK só zera `user_id`).
+- **Funções** (V016, prefixos): `bo_*` só `cifrai_backoffice`; `sync_*` só `cifrai_app`; `int_*` auxiliares sem nenhum `EXECUTE`. Todas com `SET search_path = pg_catalog, pg_temp`, sem SQL dinâmico, sem bloco `EXCEPTION` (falha = rollback de ação e auditoria). Recusas esperadas (sessão inválida, `STEP_UP_REQUIRED`, `REASON_INVALID`, alvo inexistente, estado incompatível) gravam auditoria `denied` e retornam `{ok:false, code}`; a API precisa dar COMMIT. O banco valida sessão, role `owner`, step-up de até 5 min (`admin_sessions.stepup_at`, gravado por `bo_session_stepup` depois do anti-replay do passo TOTP) e motivo de 10 a 500 caracteres. Teste que percorre `pg_proc`: `db/tests/admin-functions.mjs`.
+- **Expurgo da auditoria sem quebrar o hash:** `row_hash` passou a cobrir `pii_digest = sha256(sal || reason || details)` em vez de `reason`/`details` (colunas novas `pii_salt`, `pii_digest`, `expunged_at`; linhas antigas sem digest seguem a fórmula anterior). O expurgo zera `reason`/`details` e apaga o sal; a cadeia continua conferível. O gatilho de imutabilidade só admite esse UPDATE, de forma exata, quando `session_user <> current_user` (isto é, dentro de função `SECURITY DEFINER` chamada por outro papel); UPDATE/DELETE/TRUNCATE diretos barram até `cifrai_mig`.
+- **Retenção de 5 anos da auditoria:** como a tabela é append-only, não existe purga por prazo; fica como pendência da F5-06/F1-26.9 (exige âncora do hash e migração própria).
+- **Reset e desfazer:** `bo_undo_progress_reset` restaura os eventos (com o `server_seq` original), sobe `progress_epoch` e liga `user_progress_state.rebuild_pending`; **não reprojeta**. Contrato da F1-26.3: com `rebuild_pending = true` quem lê o estado (sync, `GET /v1/progress`) reconstrói por replay sob `FOR UPDATE` e limpa o flag; órfãos ficam no arquivo até a conciliação (purga 30 dias após o desfazer). `sync_get_reset_state` devolve `progress_epoch`, `reset_cutoff` (reset mais recente não desfeito) e `rebuild_pending`.
+- **Exclusão:** `users.deletion_requested_at` e `users.deletion_source` (`self`|`admin`), amarrados a `deletion_scheduled_for` por CHECK; a API do usuário (F1-26.5) grava os três juntos. O HMAC do `user_id` é calculado pelo processo admin e passado a `bo_execute_deletion` (o segredo nunca entra no banco).
 
 ## Contexto
 

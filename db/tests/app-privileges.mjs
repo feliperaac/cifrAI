@@ -57,6 +57,12 @@ await client.query('INSERT INTO users (email, google_sub) VALUES ($1, $2)', [
   'sub-1',
 ]);
 check('INSERT users so-Google (password_hash NULL)', true);
+// V011: a coluna nova herda o privilegio de tabela (default privileges), sem GRANT extra.
+await client.query(
+  'UPDATE users SET guardian_consent_at = now(), birth_date = $2::date WHERE email = $1',
+  ['g@example.invalid', '2011-05-20'],
+);
+check('UPDATE users.guardian_consent_at (V011)', true);
 await expectErr(
   'UNIQUE email',
   'INSERT INTO users (email, password_hash) VALUES ($1, $2)',

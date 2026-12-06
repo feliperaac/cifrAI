@@ -695,3 +695,27 @@
 - **Comandos executados:** `pnpm lint` e `pnpm typecheck` (4 pacotes) sem erros; `pnpm --filter web test` 49 arquivos / 564 testes; `pnpm content:validate` OK (0 unidades); `prettier --check .` OK; `python3 -c json.load` do `settings.json` OK.
 - **Também neste commit:** correções do teste manual (VL-0051 e VL-0052): erros de data de nascimento, texto neutro de e-mail já usado, campo de senha em 360 px, `packages/content/dev-units` + `CONTENT_DIR` do `compose.dev.yaml`, e os registros VL-0050 a VL-0052.
 - **NÃO VERIFICADO:** se o harness carrega os comandos e as permissões novas (precisa de uma sessão nova: o usuário vai dar `/clear`); `pnpm validate` completo e CI depois do commit; o efeito real no consumo de contexto (não medido); `deny` de `Read(./.env)` contra leitura por `cat` no Bash (o deny cobre a ferramenta Read, não o shell).
+
+## VL-0054 — F2-01: Unidade 0 (Conhecendo o violão e como segurar)
+- **Data:** 2026-12-06 (fuso de referência: America/Rio_Branco)
+- **Tarefa:** F2-01 (segue `[~]`: falta revisão do usuário/professor)
+- **Agentes:** pedagogy-content
+- **Entregue:** `packages/content/units/u00.json` (curso `c01`): u00.l01 partes do violão (concept), l02 sentar e segurar (technique), l03 polegar e dedos curvos (technique), l04 mãos, unhas e rotina (technique), l05 revisão (review). 41 exercícios (`multiple_choice`, `match_pairs`, `order`, `practice_timer`), XP total 100. `safetyNotice` em l02 a l04; `source` `original` em todas, creditando Carlevaro/Tárrega como inspiração conceitual (redação própria, sem trechos). Sem música, sem letra. Schema não alterado; `dev-units` e `compose.dev.yaml` intocados.
+- **Comandos executados:** `pnpm content:validate` → OK, 1 unidade, 5 lições, 41 exercícios, XP 100; `pnpm --filter @cifrai/content test` → 41 testes passam; `eslint .` (pacote) sem problemas; `prettier --check packages/content` OK (após `--write` no u00.json).
+- **NÃO VERIFICADO:** revisão por professor de violão (postura, polegar, perna de apoio, unhas) e por fisioterapeuta quanto a ergonomia; teste de leitura A2; renderização na UI (nenhum exercício foi aberto no app); `pnpm validate` completo; nada commitado.
+- **Pendências:** (1) `source` não tem campo para "referências pedagógicas" separado de música: usei `kind: original` com a referência no texto; (2) sem tipo de exercício com imagem/foto de postura (usei texto); (3) o `CONTENT_DIR` do `compose.dev.yaml` ainda aponta para `dev-units`; ao adotar `units/` no dev, remover o override; (4) F2-10 deve revisar os avisos.
+
+## VL-0055 — F1-12: E2E Playwright (abrir → lição → XP → meta/streak)
+- **Data:** 2026-12-06 (fuso de referência: America/Rio_Branco)
+- **Tarefa:** F1-12 (fechada). Specs e config escritos pelo `qa-validator`; seletores ajustados por mim depois que o usuário instalou as libs do Chromium (`playwright install-deps`).
+- **Dependência nova:** `@playwright/test@^1.65.2` (devDependency do web). Justificativa: runner E2E pedido pelo ADR-0003/CLAUDE.md; Apache-2.0; mantido pela Microsoft; o browser fica em `~/.cache/ms-playwright`, fora do repo.
+- **Ajustes após a 1ª execução real:** regex do XP de hoje ("XP de hoje: N XP"), exercício de ordenar (Verificar só habilita após mover um item), `practice_timer` ("Consegui" é radio e exige Verificar), parâmetro `use` do fixture renomeado (regra `react-hooks/rules-of-hooks`), `vite.config.ts` com `test.include` restrito a `src/**` para o Vitest não pegar o spec E2E.
+- **Comandos executados (reais):** `pnpm --filter @cifrai/web run test:e2e` → 2 passed (mobile-360x640 e desktop-1280x800, ~13,5 s; convidado, `/api/**` abortado, vite próprio na porta 5199, nada toca o stack dev); `pnpm run lint` (web) sem problemas; `tsc -p tsconfig.json` OK (agora inclui `e2e` e `playwright.config.ts`); `prettier --check` OK; `pnpm test` (web) 49 arquivos / 564 testes; `pnpm run build` (web) OK.
+- **NÃO VERIFICADO:** `pnpm validate` completo e CI (o Playwright não entrou no `validate` nem na CI; a CI precisa de `playwright install --with-deps chromium`); Firefox/WebKit; fluxo com API real/logado; fluxo de erro nos exercícios (o teste só responde o primeiro item, não confere acerto); teclado/leitor de tela; nada commitado.
+
+## VL-0056 — E2E Playwright no `pnpm validate --e2e` e na CI
+- **Data:** 2026-12-06 (fuso de referência: America/Rio_Branco)
+- **Tarefa:** pendência do VL-0055 (integrar o E2E ao `validate` e à CI)
+- **Mudanças:** `infra/scripts/validate.sh` ganhou a flag `--e2e` (opt-in local: exige Chromium e libs do sistema; etapa `e2e (Playwright)` depois do build web); `.github/workflows/ci.yml` instala o Chromium (`playwright install --with-deps chromium`) e roda `pnpm validate --e2e` no job `validate`; `CLAUDE.md` seção 4 documenta a flag.
+- **Comandos executados (reais):** `bash -n infra/scripts/validate.sh` OK; `yaml.safe_load` do `ci.yml` OK; `pnpm validate --e2e` local → RESULTADO OK: format:check 7s, lint 11s, typecheck 16s, test 69s, content:validate 1s, web build 11s, e2e (Playwright) 18s, docker build dev 184s, docker build prod 123s.
+- **NÃO VERIFICADO:** o job do CI no GitHub (o workflow só roda após commit e push, que dependem de autorização); tempo do `--with-deps` no runner e limite de 25 min do job; `--stack` e `--db` nesta sessão; nada commitado.

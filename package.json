@@ -13,6 +13,7 @@
     "lint": "pnpm -r --parallel run lint",
     "typecheck": "pnpm -r --parallel run typecheck",
     "test": "pnpm -r run test",
+    "test:e2e": "pnpm --filter @cifrai/web run test:e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "validate": "bash infra/scripts/validate.sh",

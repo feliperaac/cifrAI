@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pipeline local de validacao do CifrAI (F0-08). Reutilizavel pelo CI (F0-09).
-# Uso: infra/scripts/validate.sh [--stack] [--db] [--help]   (ou: pnpm validate -- --stack)
+# Uso: infra/scripts/validate.sh [--stack] [--db] [--e2e] [--help]   (ou: pnpm validate -- --stack)
 # Nunca imprime nem le valores do .env: so confere se o arquivo existe.
 set -euo pipefail
 
@@ -9,14 +9,17 @@ cd "$RAIZ"
 
 COM_STACK=0
 COM_DB=0
+COM_E2E=0
 for arg in "$@"; do
   case "$arg" in
     --stack) COM_STACK=1 ;;
     --db) COM_DB=1 ;;
+    --e2e) COM_E2E=1 ;;
     -h | --help)
-      echo "Uso: infra/scripts/validate.sh [--stack] [--db]"
+      echo "Uso: infra/scripts/validate.sh [--stack] [--db] [--e2e]"
       echo "  --stack  sobe o stack (HTTP 8088 / HTTPS 8443), confere saude e endpoints, derruba no fim"
       echo "  --db     roda Flyway migrate/info/validate, privilegios do cifrai_app e integracao da API num Postgres efemero (projeto cifrai-dbtest)"
+      echo "  --e2e    roda o E2E Playwright (mobile 360x640 e desktop 1280x800); exige o Chromium e as libs do sistema (playwright install --with-deps chromium)"
       exit 0
       ;;
     *) echo "Argumento desconhecido: $arg (use --help)" >&2; exit 2 ;;
@@ -218,7 +221,7 @@ db_integracao() {
 }
 
 # ---------- pipeline ----------
-echo "CifrAI: validacao local (stack=$COM_STACK db=$COM_DB)"
+echo "CifrAI: validacao local (stack=$COM_STACK db=$COM_DB e2e=$COM_E2E)"
 
 passos_basicos=(
   "format:check|pnpm format:check"
@@ -233,6 +236,10 @@ for p in "${passos_basicos[@]}"; do
   # shellcheck disable=SC2086
   etapa "${p%%|*}" ${p#*|}
 done
+
+if [ "$FALHOU" -eq 0 ] && [ "$COM_E2E" -eq 1 ]; then
+  etapa "e2e (Playwright)" pnpm test:e2e
+fi
 
 # Etapas que precisam de docker e .env (o compose exige variaveis do .env ate para build).
 requisito_docker() {

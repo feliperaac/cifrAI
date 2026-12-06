@@ -80,8 +80,12 @@ jobs:
         run: cp .env.example .env
 
       # Sem --stack nem --db: o banco e testado no job `db`; o stack inteiro nao sobe no CI.
+      # Chromium + libs do sistema para o E2E (ubuntu-24.04 nao traz o browser do Playwright).
+      - name: Instalar Chromium do Playwright
+        run: pnpm --filter @cifrai/web exec playwright install --with-deps chromium
+
       - name: pnpm validate
-        run: pnpm validate
+        run: pnpm validate --e2e
 
   db:
     name: db (Postgres 17 + Flyway + integracao da API)

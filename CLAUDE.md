@@ -65,6 +65,7 @@ pnpm test                      # unit (Vitest)
 pnpm test:e2e                  # Playwright (viewport mobile)
 pnpm content:validate          # valida todo packages/content contra o schema
 pnpm validate                  # pipeline local: format, lint, tipos, testes, build web e imagens Docker
+pnpm validate --e2e            # + E2E Playwright (Chromium e libs do sistema; a CI sempre roda)
 pnpm validate --stack          # + sobe o stack, confere /api/health, /api/ready e /; sempre derruba ao final
 pnpm validate --db             # + Postgres efêmero (projeto cifrai-dbtest): Flyway, privilégios do cifrai_app, modelo de progresso e integração da API
                                # detalhes e como registrar evidência: docs/validacao.md

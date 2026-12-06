@@ -42,3 +42,5 @@
 - [x] F1-12 `qa-validator` E2E Playwright (mobile 360×640 e desktop 1280×800) do fluxo abrir → lição → XP → meta/streak (VL-0055). Pendente: rodar na CI e no `pnpm validate`.
 
 - [x] F1-26.0 Segunda opinião do Gemini obtida e decisões tomadas em 2026-12-06 (VL-0058, VL-0059): admin como plugin na mesma API com Cloudflare Access (serviço separado fica para depois), `SECURITY DEFINER` mantido com `search_path` fixo, eventos offline órfãos guardados no reset, ledger com HMAC, hash encadeado mantido; ADR-0007 "aceito"; validar prazos de retenção (90 dias logs, 5 anos auditoria, 30 dias backup) com a F5-06
+
+- [x] F1-26.1 `postgres-db` Migrações V012 a V015: papel `cifrai_backoffice`, tabelas `admin_accounts`, `admin_sessions`, `admin_audit_log` (gatilho + hash), `user_auth_events`, `sync_batches`, `progress_events_archive`, `progress_resets`, `deletion_ledger`, colunas `disabled_at`/`deletion_scheduled_for`/`progress_epoch`, views sanitizadas; REVOKE explícito para `cifrai_app`. Aceite: aplica do zero e sobre o estado anterior; teste de privilégios dos dois papéis (VL-0060)

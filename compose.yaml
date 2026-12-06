@@ -15,6 +15,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       PG_MIG_PASSWORD: ${PG_MIG_PASSWORD:-}
       PG_APP_PASSWORD: ${PG_APP_PASSWORD:-}
+      PG_BACKOFFICE_PASSWORD: ${PG_BACKOFFICE_PASSWORD:-}
       # production: o init recusa senhas CHANGE_ME*/dev_* (ver infra/postgres/init/01-roles.sh)
       INIT_ENV: ${INIT_ENV:-}
       POSTGRES_INITDB_ARGS: '--locale-provider=builtin --builtin-locale=C.UTF-8 --encoding=UTF8'

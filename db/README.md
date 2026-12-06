@@ -46,6 +46,13 @@ Todas as de progresso tem FK `user_id -> users(id) ON DELETE CASCADE`.
 - Exclusao de conta (LGPD): somente `DELETE FROM users WHERE id = $1`; o cascade roda com os direitos do dono e apaga `progress_events`
   sem o app ter `DELETE` nela (provado em `db/tests/progress-model.mjs`).
 
+## Suite de administracao (V012..V015, ADR-0007)
+- V012: `users.disabled_at`/`deletion_scheduled_for`, `user_progress_state.progress_epoch`, `user_auth_events`, `sync_batches` (app so INSERT; FK `user_id` `ON DELETE SET NULL`).
+- V013: `progress_resets`, `progress_events_archive` (marca `orphaned_by_reset`), `deletion_ledger` (HMAC-SHA256 do `user_id`, nunca o UUID).
+- V014: `admin_accounts`, `admin_sessions`, `admin_audit_log` (append-only: gatilhos barram UPDATE/DELETE/TRUNCATE ate para o dono; gatilho de insercao calcula `chain_seq`/`prev_hash`/`row_hash` sob `pg_advisory_xact_lock`; `admin_audit_hash(r)` recalcula).
+- V015: views `admin_v_*` (sem `password_hash`, `google_sub`, `token_hash`, `birth_date`), unica leitura do `cifrai_backoffice` (papel: `docs/runbooks/papel-backoffice.md`). Excecao a "sem GRANT": `GRANT` condicional ao papel existir; `lib/backoffice-grants.sql` reaplica.
+- Todas as tabelas e views administrativas tem `REVOKE ALL FROM cifrai_app` (default privileges tratam view como tabela). Teste: `db/tests/admin-privileges.mjs`.
+
 ## Testes (contra um Postgres com as migracoes aplicadas)
 O driver `pg` e devDependency de `apps/api` (os scripts o resolvem de la, tambem a partir do host). Variaveis padrao do `pg`:
 ```

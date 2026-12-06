@@ -19,6 +19,18 @@ if [ "${INIT_ENV:-}" = "production" ]; then
   done
 fi
 
+# cifrai_backoffice (ADR-0007) e opcional: sem PG_BACKOFFICE_PASSWORD o init o pula e avisa; crie depois com
+# infra/scripts/add-backoffice-role.sh. Em production, uma senha placeholder e recusada.
+BACKOFFICE_PW="${PG_BACKOFFICE_PASSWORD:-}"
+if [ "${INIT_ENV:-}" = "production" ]; then
+  case "$BACKOFFICE_PW" in
+    [Cc][Hh][Aa][Nn][Gg][Ee]_[Mm][Ee]* | dev_*)
+      echo "ERRO: INIT_ENV=production e PG_BACKOFFICE_PASSWORD e um placeholder (CHANGE_ME*/dev_*)." >&2
+      exit 1
+      ;;
+  esac
+fi
+
 # As senhas NAO vao em argv (visivel em /proc/<pid>/cmdline e `ps`): o psql as le do ambiente com \getenv (PG15+)
 # e :'var' as escapa como literal SQL. Nada de interpolacao de shell no SQL.
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
@@ -63,3 +75,19 @@ ALTER DEFAULT PRIVILEGES FOR ROLE cifrai_mig IN SCHEMA cifrai
 ALTER DEFAULT PRIVILEGES FOR ROLE cifrai_mig IN SCHEMA cifrai
   GRANT USAGE, SELECT ON SEQUENCES TO cifrai_app;
 SQL
+
+if [ -n "$BACKOFFICE_PW" ]; then
+  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+\getenv bo_pw PG_BACKOFFICE_PASSWORD
+CREATE ROLE cifrai_backoffice LOGIN PASSWORD :'bo_pw'
+  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+ALTER ROLE cifrai_backoffice SET search_path = cifrai;
+ALTER ROLE cifrai_backoffice SET timezone = 'UTC';
+ALTER ROLE cifrai_backoffice SET statement_timeout = '30s';
+ALTER ROLE cifrai_backoffice SET lock_timeout = '5s';
+ALTER ROLE cifrai_backoffice SET idle_in_transaction_session_timeout = '30s';
+SQL
+  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname cifrai -f /docker-entrypoint-initdb.d/lib/backoffice-grants.sql
+else
+  echo "AVISO: PG_BACKOFFICE_PASSWORD vazio; cifrai_backoffice nao criado (use infra/scripts/add-backoffice-role.sh)." >&2
+fi

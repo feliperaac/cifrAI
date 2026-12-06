@@ -10,6 +10,7 @@ interface UserRow {
   google_sub: string | null;
   display_name: string | null;
   birth_date: string | null;
+  guardian_consent_at: Date | null;
   timezone: string;
   locale: string;
   left_handed: boolean;
@@ -17,7 +18,7 @@ interface UserRow {
 }
 
 const USER_COLUMNS = `u.id, u.email, u.password_hash, u.google_sub, u.display_name, u.birth_date,
-       u.timezone, u.locale, u.left_handed, u.created_at`;
+       u.guardian_consent_at, u.timezone, u.locale, u.left_handed, u.created_at`;
 
 const toUser = (r: UserRow): UserRecord => ({
   id: r.id,
@@ -26,6 +27,7 @@ const toUser = (r: UserRow): UserRecord => ({
   googleSub: r.google_sub,
   displayName: r.display_name,
   birthDate: r.birth_date,
+  guardianConsentAt: r.guardian_consent_at,
   timezone: r.timezone,
   locale: r.locale,
   leftHanded: r.left_handed,
@@ -46,8 +48,8 @@ export function createPostgresAuthStore(db: Database): AuthStore {
       try {
         await db.withTransaction(async (conn) => {
           await conn.query(
-            `INSERT INTO users (id, email, password_hash, google_sub, display_name, birth_date, timezone, locale)
-             VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8)`,
+            `INSERT INTO users (id, email, password_hash, google_sub, display_name, birth_date, guardian_consent_at, timezone, locale)
+             VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8, $9)`,
             [
               user.id,
               user.email,
@@ -56,6 +58,7 @@ export function createPostgresAuthStore(db: Database): AuthStore {
               // '' nao vira NULL no Postgres e violaria o CHECK: normaliza aqui tambem.
               user.displayName || null,
               user.birthDate ?? null,
+              user.guardianConsentAt ?? null,
               user.timezone,
               user.locale,
             ],
@@ -67,7 +70,11 @@ export function createPostgresAuthStore(db: Database): AuthStore {
           await insertSession(conn, session);
         });
       } catch (err) {
-        if (isUniqueViolation(err, 'uq_users_email')) {
+        // Dois cadastros simultaneos (mesmo e-mail ou mesmo sub do Google): o perdedor recebe 409, nunca 500.
+        if (
+          isUniqueViolation(err, 'uq_users_email') ||
+          isUniqueViolation(err, 'uq_users_google_sub')
+        ) {
           throw new AppError(409, 'EMAIL_TAKEN', 'Este e-mail ja esta cadastrado.');
         }
         throw err;
@@ -79,6 +86,16 @@ export function createPostgresAuthStore(db: Database): AuthStore {
         const r = await conn.query<UserRow>(
           `SELECT ${USER_COLUMNS} FROM users u WHERE u.email = $1`,
           [email],
+        );
+        const row = r.rows[0];
+        return row ? toUser(row) : null;
+      }),
+
+    findUserByGoogleSub: (sub) =>
+      db.withConnection(async (conn) => {
+        const r = await conn.query<UserRow>(
+          `SELECT ${USER_COLUMNS} FROM users u WHERE u.google_sub = $1`,
+          [sub],
         );
         const row = r.rows[0];
         return row ? toUser(row) : null;

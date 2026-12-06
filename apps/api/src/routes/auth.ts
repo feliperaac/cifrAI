@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
   AuthSessionResponseSchema,
+  GoogleAuthResponseSchema,
+  GoogleCompleteRequestSchema,
+  GoogleLoginRequestSchema,
+  ProvidersResponseSchema,
   LoginRequestSchema,
   MeResponseSchema,
   RegisterRequestSchema,
@@ -19,6 +23,9 @@ export interface AuthLimits {
   loginPerIp: { max: number; windowMs: number };
   mePerIp: { max: number; windowMs: number };
   logoutPerIp: { max: number; windowMs: number };
+  /** `POST /v1/auth/google` e `/google/complete` (por IP). */
+  googlePerIp: { max: number; windowMs: number };
+  providersPerIp: { max: number; windowMs: number };
   /** Falhas de login por e-mail (so tentativas erradas contam). */
   loginFailuresPerEmail: { max: number; windowMs: number };
 }
@@ -28,12 +35,16 @@ export const DEFAULT_AUTH_LIMITS: AuthLimits = {
   loginPerIp: { max: 20, windowMs: 15 * 60 * 1000 },
   mePerIp: { max: 120, windowMs: 60 * 1000 },
   logoutPerIp: { max: 30, windowMs: 60 * 1000 },
+  googlePerIp: { max: 20, windowMs: 15 * 60 * 1000 },
+  providersPerIp: { max: 60, windowMs: 60 * 1000 },
   loginFailuresPerEmail: { max: 8, windowMs: 15 * 60 * 1000 },
 };
 
 export interface AuthRoutesOptions {
   auth: AuthService;
   limits: AuthLimits;
+  /** Client ID publico do Google; ausente = login Google desligado (`providers.google = null`). */
+  googleClientId?: string | undefined;
 }
 
 export function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
@@ -55,14 +66,22 @@ export const clearSessionCookie = (reply: FastifyReply): void => {
   });
 };
 
-function respondIssued(reply: FastifyReply, issued: IssuedSession, status: number) {
+function respondIssued(
+  reply: FastifyReply,
+  issued: IssuedSession,
+  status: number,
+  /** Rotas do Google devolvem a uniao discriminada (`status: 'authenticated'`). */
+  googleStatus?: 'authenticated',
+) {
   const body: AuthSessionResponse = {
     user: issued.user,
     expiresAt: issued.expiresAt.toISOString(),
     ...(issued.delivery === 'token' ? { sessionToken: issued.token } : {}),
   };
   // Valida antes de qualquer efeito colateral: resposta invalida nao pode deixar cookie setado.
-  const payload = AuthSessionResponseSchema.parse(body);
+  const payload = googleStatus
+    ? GoogleAuthResponseSchema.parse({ status: googleStatus, ...body })
+    : AuthSessionResponseSchema.parse(body);
   if (issued.delivery === 'cookie') setSessionCookie(reply, issued.token, issued.expiresAt);
   return reply.status(status).send(payload);
 }
@@ -124,6 +143,55 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
       throw err;
     }
   });
+
+  app.get('/v1/auth/providers', { config: rateLimitConfig(limits.providersPerIp) }, async () =>
+    ProvidersResponseSchema.parse({
+      google: opts.googleClientId ? { clientId: opts.googleClientId } : null,
+    }),
+  );
+
+  app.post(
+    '/v1/auth/google',
+    { config: rateLimitConfig(limits.googlePerIp) },
+    async (req, reply) => {
+      const body = GoogleLoginRequestSchema.parse(req.body);
+      const previous = req.credential.via === 'cookie' ? req.credential.token : undefined;
+      try {
+        const result = await auth.googleLogin(body, previous);
+        if (result.status === 'signup_required') {
+          return reply.status(200).send(
+            GoogleAuthResponseSchema.parse({
+              status: 'signup_required',
+              signupToken: result.signupToken,
+              profile: result.profile,
+            }),
+          );
+        }
+        req.log.info({ userId: result.issued.user.id, delivery: body.delivery }, 'auth.google');
+        return respondIssued(reply, result.issued, 200, 'authenticated');
+      } catch (err) {
+        if (err instanceof AppError) req.log.warn({ code: err.code }, 'auth.google.failed');
+        throw err;
+      }
+    },
+  );
+
+  app.post(
+    '/v1/auth/google/complete',
+    { config: rateLimitConfig(limits.googlePerIp) },
+    async (req, reply) => {
+      const body = GoogleCompleteRequestSchema.parse(req.body);
+      try {
+        const issued = await auth.googleComplete(body);
+        req.log.info({ userId: issued.user.id, delivery: issued.delivery }, 'auth.google.complete');
+        return respondIssued(reply, issued, 201, 'authenticated');
+      } catch (err) {
+        if (err instanceof AppError)
+          req.log.warn({ code: err.code }, 'auth.google.complete.failed');
+        throw err;
+      }
+    },
+  );
 
   app.get('/v1/auth/me', { config: rateLimitConfig(limits.mePerIp) }, async (req, reply) => {
     const cred = req.credential;

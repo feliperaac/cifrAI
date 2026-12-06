@@ -58,6 +58,8 @@ describe.skipIf(!enabled)('rotas /v1/sync e /v1/progress (PostgreSQL real)', () 
         loginPerIp: { max: 1000, windowMs: 60_000 },
         mePerIp: { max: 1000, windowMs: 60_000 },
         logoutPerIp: { max: 1000, windowMs: 60_000 },
+        googlePerIp: { max: 1000, windowMs: 60_000 },
+        providersPerIp: { max: 1000, windowMs: 60_000 },
         loginFailuresPerEmail: { max: 1000, windowMs: 60_000 },
       },
       logStream: log.stream,
@@ -83,6 +85,7 @@ describe.skipIf(!enabled)('rotas /v1/sync e /v1/progress (PostgreSQL real)', () 
         payload: {
           email: `f1-08-${randomUUID().slice(0, 12)}@example.invalid`,
           password: PASSWORD,
+          birthDate: '1990-01-15',
           delivery: 'token',
           timezone: 'America/Rio_Branco',
         },

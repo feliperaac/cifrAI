@@ -9,6 +9,8 @@ export interface UserRecord {
   displayName: string | null;
   /** Data de nascimento 'YYYY-MM-DD'; null se nao informada. */
   birthDate: string | null;
+  /** Instante da autorizacao do responsavel (13 a 17 anos); null se nao se aplica. */
+  guardianConsentAt: Date | null;
   timezone: string;
   locale: string;
   leftHanded: boolean;
@@ -30,12 +32,14 @@ export interface SessionRecord {
 export interface NewUser {
   id: string;
   email: string;
-  passwordHash: string;
+  /** null em conta so-Google. */
+  passwordHash: string | null;
   displayName: string | null;
   timezone: string;
   locale: string;
   birthDate?: string | null;
   googleSub?: string | null;
+  guardianConsentAt?: Date | null;
 }
 
 export interface NewSession {
@@ -50,9 +54,10 @@ export interface NewSession {
 
 /** Acesso a dados de autenticacao. A implementacao PostgreSQL fica em `repositories/`. */
 export interface AuthStore {
-  /** users + user_progress_state + sessions na mesma transacao. Lanca AppError EMAIL_TAKEN. */
+  /** users + user_progress_state + sessions na mesma transacao. Lanca AppError EMAIL_TAKEN (e-mail ou google_sub ja usados). */
   createUserWithSession(user: NewUser, session: NewSession, dailyGoalXp: number): Promise<void>;
   findUserByEmail(email: string): Promise<UserRecord | null>;
+  findUserByGoogleSub(sub: string): Promise<UserRecord | null>;
   /** Cria a sessao e remove as mortas (expiradas/revogadas) do mesmo usuario. */
   createSession(session: NewSession, now: Date): Promise<void>;
   findSessionByTokenHash(

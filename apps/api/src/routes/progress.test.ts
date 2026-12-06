@@ -82,7 +82,12 @@ describe('falhas do banco no sync viram erro de dominio (F1-22)', () => {
       method: 'POST',
       url: '/v1/auth/register',
       headers: { host: 'app.test', origin: 'https://app.test' },
-      payload: { email: 'f1-22@example.invalid', password: PASSWORD, delivery: 'token' },
+      payload: {
+        email: 'f1-22@example.invalid',
+        password: PASSWORD,
+        birthDate: '1990-01-15',
+        delivery: 'token',
+      },
     });
     const bearer = { authorization: `Bearer ${reg.json().sessionToken as string}` };
     const sync = () =>

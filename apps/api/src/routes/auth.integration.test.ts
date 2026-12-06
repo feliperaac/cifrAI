@@ -12,6 +12,7 @@ import {
   PASSWORD,
 } from '../test-support/auth-http-suite.js';
 import { LOOSE_LIMITS } from '../test-support/auth-http-suite.js';
+import { defineGoogleHttpSuite } from '../test-support/google-http-suite.js';
 
 const enabled = process.env.RUN_DB_TESTS === '1';
 const PATTERN = 'f1-06-%@example.invalid';
@@ -56,6 +57,52 @@ describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
     make(limits, allowedOrigins),
   );
 
+  defineGoogleHttpSuite(
+    'Google e idade (ADR-0006)',
+    async ({ limits, fixture, googleConfigured }) => {
+      const log = collectingStream();
+      const app = await buildApp({
+        config: {
+          ...config,
+          allowedOrigins: [],
+          googleClientId: googleConfigured ? fixture.clientId : undefined,
+        },
+        db,
+        authLimits: limits,
+        logStream: log.stream,
+        ...(googleConfigured ? { googleVerifier: fixture.verifier } : {}),
+      });
+      return {
+        app,
+        logs: log.text,
+        secret: config.sessionSecret,
+        findUsers: ({ email, sub }) =>
+          db.withConnection(async (conn) => {
+            const r = await conn.query<{
+              email: string;
+              google_sub: string | null;
+              password_hash: string | null;
+              birth_date: string | null;
+              guardian_consent_at: Date | null;
+            }>(
+              `SELECT email, google_sub, password_hash, birth_date, guardian_consent_at
+               FROM users
+              WHERE ($1::text IS NULL OR email = $1) AND ($2::text IS NULL OR google_sub = $2)
+                AND email LIKE $3`,
+              [email ?? null, sub ?? null, PATTERN],
+            );
+            return r.rows.map((u) => ({
+              email: u.email,
+              googleSub: u.google_sub,
+              passwordHash: u.password_hash,
+              birthDate: u.birth_date,
+              guardianConsentAt: u.guardian_consent_at,
+            }));
+          }),
+      };
+    },
+  );
+
   describe('efeitos no banco', () => {
     const headers = { host: 'app.test', origin: 'https://app.test' };
 
@@ -66,7 +113,13 @@ describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
         method: 'POST',
         url: '/v1/auth/register',
         headers,
-        payload: { email, password: PASSWORD, delivery: 'token', timezone: 'America/Sao_Paulo' },
+        payload: {
+          email,
+          password: PASSWORD,
+          birthDate: '1990-01-15',
+          delivery: 'token',
+          timezone: 'America/Sao_Paulo',
+        },
       });
       expect(res.statusCode).toBe(201);
       const token = res.json().sessionToken as string;
@@ -112,7 +165,7 @@ describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
     it('e-mail repetido nao deixa sessao nem estado orfaos (transacao unica)', async () => {
       const { app } = await make();
       const email = newEmail();
-      const body = { email, password: PASSWORD };
+      const body = { email, password: PASSWORD, birthDate: '1990-01-15' };
       await app.inject({ method: 'POST', url: '/v1/auth/register', headers, payload: body });
       const sessionsOfEmail = () =>
         count(
@@ -146,7 +199,7 @@ describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
             method: 'POST',
             url: '/v1/auth/register',
             headers,
-            payload: { email, password: PASSWORD },
+            payload: { email, password: PASSWORD, birthDate: '1990-01-15' },
           }),
         ),
       );
@@ -160,7 +213,12 @@ describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
         method: 'POST',
         url: '/v1/auth/register',
         headers,
-        payload: { email: newEmail(), password: PASSWORD, displayName: 'Ana\u0000Maria' },
+        payload: {
+          email: newEmail(),
+          password: PASSWORD,
+          birthDate: '1990-01-15',
+          displayName: 'Ana\u0000Maria',
+        },
       });
       expect(res.statusCode).toBe(400);
       expect(res.json().error.code).toBe('VALIDATION_ERROR');
@@ -173,7 +231,7 @@ describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
         method: 'POST',
         url: '/v1/auth/register',
         headers,
-        payload: { email, password: PASSWORD, delivery: 'token' },
+        payload: { email, password: PASSWORD, birthDate: '1990-01-15', delivery: 'token' },
       });
       const bearer = { authorization: `Bearer ${reg.json().sessionToken as string}` };
       expect(
@@ -231,7 +289,7 @@ describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
         method: 'POST',
         url: '/v1/auth/register',
         headers,
-        payload: { email, password: PASSWORD, delivery: 'token' },
+        payload: { email, password: PASSWORD, birthDate: '1990-01-15', delivery: 'token' },
       });
       const bearer = { authorization: `Bearer ${reg.json().sessionToken as string}` };
       await app.inject({ method: 'POST', url: '/v1/auth/logout', headers: bearer });

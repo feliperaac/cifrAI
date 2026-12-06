@@ -8,13 +8,19 @@ export function createMemoryAuthStore() {
 
   const store: AuthStore = {
     async createUserWithSession(user: NewUser, session: NewSession) {
-      if ([...users.values()].some((u) => u.email === user.email)) {
+      if (
+        [...users.values()].some(
+          (u) =>
+            u.email === user.email || (user.googleSub != null && u.googleSub === user.googleSub),
+        )
+      ) {
         throw new AppError(409, 'EMAIL_TAKEN', 'Este e-mail ja esta cadastrado.');
       }
       users.set(user.id, {
         ...user,
         googleSub: user.googleSub ?? null,
         birthDate: user.birthDate ?? null,
+        guardianConsentAt: user.guardianConsentAt ?? null,
         leftHanded: false,
         createdAt: session.createdAt,
       });
@@ -22,6 +28,9 @@ export function createMemoryAuthStore() {
     },
     async findUserByEmail(email) {
       return [...users.values()].find((u) => u.email === email) ?? null;
+    },
+    async findUserByGoogleSub(sub) {
+      return [...users.values()].find((u) => u.googleSub === sub) ?? null;
     },
     async createSession(session) {
       sessions.set(session.id, toSession(session));

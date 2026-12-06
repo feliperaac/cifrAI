@@ -11,7 +11,8 @@
 #   CIFRAI_COMPOSE              comando compose (padrao: "docker compose -f compose.yaml"); usado nos testes com projeto isolado
 #   BACKUP_DIR                  destino (padrao ./backups, modo 700; arquivos 600; ignorado pelo git)
 #   BACKUP_AGE_RECIPIENT        chave publica age (age1...) ou "-R arquivo"; criptografa o dump (recomendado; LGPD: ha e-mail e hash de senha)
-#   BACKUP_REQUIRE_ENCRYPTION   1 = falha se nao for possivel criptografar (padrao 0: avisa e grava em claro)
+#   BACKUP_REQUIRE_ENCRYPTION   padrao 1: falha se nao houver BACKUP_AGE_RECIPIENT (o dump tem e-mail e hash de senha).
+#                               0 = excecao EXPLICITA: avisa e grava em claro (so testes/descarte)
 #   BACKUP_KEEP_DAYS            retencao em dias (padrao 14; 0 desliga a limpeza)
 #   BACKUP_UPLOAD_CMD           comando shell executado ao final com BACKUP_FILE e BACKUP_SHA256_FILE no ambiente
 #                               (copia para FORA da VM, ex.: rclone/scp/s3). Sem isto o backup mora no mesmo disco do banco.
@@ -32,7 +33,7 @@ read -r -a COMPOSE <<<"${CIFRAI_COMPOSE:-docker compose -f compose.yaml}"
 BACKUP_DIR="${BACKUP_DIR:-$RAIZ/backups}"
 KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"
 RECIPIENT="${BACKUP_AGE_RECIPIENT:-}"
-REQUIRE_ENC="${BACKUP_REQUIRE_ENCRYPTION:-0}"
+REQUIRE_ENC="${BACKUP_REQUIRE_ENCRYPTION:-1}"
 
 die() { echo "ERRO: $*" >&2; exit 1; }
 [[ "$KEEP_DAYS" =~ ^[0-9]+$ ]] || die "BACKUP_KEEP_DAYS deve ser inteiro (>= 0)"
@@ -42,11 +43,11 @@ CRIPTO=0
 if [ -n "$RECIPIENT" ]; then
   command -v age >/dev/null 2>&1 || die "BACKUP_AGE_RECIPIENT definido mas o comando 'age' nao existe (instale: apt install age)"
   CRIPTO=1
-elif [ "$REQUIRE_ENC" = "1" ]; then
-  die "BACKUP_REQUIRE_ENCRYPTION=1 exige BACKUP_AGE_RECIPIENT (e o comando 'age')"
+elif [ "$REQUIRE_ENC" != "0" ]; then
+  die "criptografia obrigatoria: defina BACKUP_AGE_RECIPIENT (chave publica age) ou, so como excecao explicita, BACKUP_REQUIRE_ENCRYPTION=0"
 fi
 if [ "$CRIPTO" -eq 0 ]; then
-  echo "AVISO: backup SEM criptografia (contem e-mail e hash de senha). Defina BACKUP_AGE_RECIPIENT." >&2
+  echo "AVISO: backup SEM criptografia por BACKUP_REQUIRE_ENCRYPTION=0 (contem e-mail e hash de senha)." >&2
 fi
 if [ -z "${BACKUP_UPLOAD_CMD:-}" ]; then
   echo "AVISO: BACKUP_UPLOAD_CMD nao definido: o backup fica so nesta VM (nao protege contra perda do disco)." >&2
@@ -64,8 +65,8 @@ trap 'rm -f "$PARCIAL" "$FINAL_CLARO.age.partial"' EXIT
 PGX=("${COMPOSE[@]}" exec -T postgres)
 "${PGX[@]}" pg_isready -q -U cifrai_mig -d cifrai || die "servico postgres do compose nao esta pronto (suba o stack antes)"
 
-echo "==> pg_dump -Fc (banco cifrai, papel cifrai_mig)"
-"${PGX[@]}" pg_dump -Fc -U cifrai_mig -d cifrai >"$PARCIAL"
+echo "==> pg_dump -Fc --no-large-objects (banco cifrai, papel cifrai_mig; a app nao usa large objects)"
+"${PGX[@]}" pg_dump -Fc --no-large-objects --exclude-schema=pg_catalog -U cifrai_mig -d cifrai >"$PARCIAL"
 [ -s "$PARCIAL" ] || die "dump vazio"
 
 echo "==> verificando com pg_restore --list"

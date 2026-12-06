@@ -9,19 +9,24 @@ prova automatizada: `infra/scripts/test-backup-restore.sh`. Execute sempre a par
 
 ## 1. Preparar (uma vez)
 ```
-sudo apt install age                       # ou binário de https://github.com/FiloSottile/age/releases
-age-keygen -o ~/cifrai-backup.key          # guarde a CHAVE PRIVADA fora da VM (cofre de senhas); chmod 600
-age-keygen -y ~/cifrai-backup.key          # imprime a chave PÚBLICA age1...: é o BACKUP_AGE_RECIPIENT
+# FORA da VM (seu notebook/estação), nunca na VM do banco:
+age-keygen -o cifrai-backup.key            # CHAVE PRIVADA: guarde no cofre de senhas; chmod 600; nunca copie para a VM
+age-keygen -y cifrai-backup.key            # imprime a chave PÚBLICA age1...: é o BACKUP_AGE_RECIPIENT
+# Na VM: instale só o binário (sudo apt install age) e guarde APENAS a chave pública (age1...).
 ```
-Verificação: `age --version` responde e a chave pública começa com `age1`. Sem a chave privada o backup criptografado é irrecuperável.
+A chave privada só é necessária para restaurar (`BACKUP_AGE_IDENTITY`), e isso é feito trazendo o `.age` para onde ela está
+(ou copiando a chave temporariamente, apagando-a depois). Quem invadir a VM com só a chave pública não lê os backups.
+Verificação na VM: `age --version` responde, a chave pública começa com `age1` e `ls ~/*.key` não encontra a privada.
+Sem a chave privada o backup criptografado é irrecuperável.
 
 ## 2. Fazer backup
 ```
-BACKUP_AGE_RECIPIENT=age1... BACKUP_REQUIRE_ENCRYPTION=1 BACKUP_KEEP_DAYS=14 \
+BACKUP_AGE_RECIPIENT=age1... BACKUP_KEEP_DAYS=14 \
 BACKUP_UPLOAD_CMD='rclone copyto "$BACKUP_FILE" remoto:cifrai/$(basename "$BACKUP_FILE") && rclone copyto "$BACKUP_SHA256_FILE" remoto:cifrai/$(basename "$BACKUP_SHA256_FILE")' \
 infra/scripts/backup.sh
 ```
-O script usa `pg_dump -Fc` como `cifrai_mig` (dono do schema: lê tudo, sem superusuário; conexão por socket no container, sem senha na linha de comando),
+O script **exige criptografia por padrão** (`BACKUP_REQUIRE_ENCRYPTION=1`): sem `BACKUP_AGE_RECIPIENT` ele falha. Gravar em claro só com
+`BACKUP_REQUIRE_ENCRYPTION=0` explícito (testes/descarte; nunca em prod). O script usa `pg_dump -Fc --no-large-objects` (a app não usa large objects; ver V011) como `cifrai_mig` (dono do schema: lê tudo, sem superusuário; conexão por socket no container, sem senha na linha de comando),
 confere com `pg_restore --list`, criptografa, grava `cifrai-<UTC>.dump.age` (600) em `./backups` (700, ignorado pelo git), gera `.sha256`,
 aplica retenção (só depois do sucesso) e chama o hook de envio. Antes de **toda migração em prod**, rode-o.
 
@@ -77,3 +82,9 @@ efetivas do `cifrai_app` e default privileges idênticos; `flyway validate` e `d
 `--force-overwrite`, confirmação errada, banco existente, `.age` sem identidade, `REQUIRE_ENCRYPTION=1` sem chave); permissões 700/600; retenção; hook de envio.
 **Não testado:** `BACKUP_UPLOAD_CMD` com destino remoto real (só `cp` local); cron; restore do dump de **produção** (não existe prod);
 restore sobre o stack dev real; dumps grandes (tempo/espaço); `age` instalado via apt no host (usado um shim que executa o binário em container).
+
+## Large objects (hardening)
+A app não usa large objects; `EXECUTE` de `lo_create`/`lo_creat`/`lo_from_bytea`/`lo_put`/`lo_import` é revogado de `PUBLIC` (`infra/postgres/init/lib/lo-hardening.sql`),
+e o dump usa `--no-large-objects`. `pg_proc` não vai no dump, então o `restore.sh` reaplica o SQL no banco restaurado. Em volume **anterior** a essa mudança
+(o `init` só roda em volume vazio) rode uma vez, e em todo deploy se quiser garantir: `infra/scripts/harden-postgres.sh` (idempotente, papel `cifrai_admin`).
+Não é migração Flyway (V011) porque as funções pertencem ao superusuário de bootstrap e `cifrai_mig` não pode revogá-las.

@@ -64,18 +64,20 @@ ORIGEM="$(digest cifrai)"
 echo "$ORIGEM" | sed 's/^/    /'
 
 echo "==> backup em claro"
-BKP="$(BACKUP_AGE_RECIPIENT='' infra/scripts/backup.sh 2>"$TMP/b.err" | tail -1)" || { cat "$TMP/b.err"; falha "backup.sh em claro"; }
+BKP="$(BACKUP_AGE_RECIPIENT='' BACKUP_REQUIRE_ENCRYPTION=0 infra/scripts/backup.sh 2>"$TMP/b.err" | tail -1)" || { cat "$TMP/b.err"; falha "backup.sh em claro"; }
 cat "$TMP/b.err" | sed 's/^/    /'
 [ -f "$BKP" ] && ok "backup gerado: $(basename "$BKP")" || falha "backup nao gerado"
 [ "$(stat -c %a "$BACKUP_DIR")" = 700 ] && [ "$(stat -c %a "$BKP")" = 600 ] && ok "permissoes 700/600" || falha "permissoes"
 (cd "$BACKUP_DIR" && sha256sum -c "$(basename "$BKP").sha256" >/dev/null) && ok "sha256 confere" || falha "sha256"
 grep -qE "$POSTGRES_PASSWORD|$PG_MIG_PASSWORD|$PG_APP_PASSWORD" "$TMP/b.err" && falha "senha vazou no stderr" || ok "nenhuma senha na saida do backup"
+env -u BACKUP_REQUIRE_ENCRYPTION BACKUP_AGE_RECIPIENT= infra/scripts/backup.sh >/dev/null 2>&1 && falha "padrao sem recipient passou (deveria exigir criptografia)" || ok "padrao (sem BACKUP_REQUIRE_ENCRYPTION) sem recipient falha"
+"${C[@]}" exec -T postgres pg_restore --list <"$BKP" | grep -qiE "BLOB|LARGE OBJECT|pg_catalog" && falha "dump contem large objects/ACL de pg_catalog" || ok "dump sem large objects nem ACLs de pg_catalog"
 
 echo "==> recusas do restore"
 infra/scripts/restore.sh "$BKP" --target-db cifrai >/dev/null 2>"$TMP/r.err" && falha "aceitou sobrescrever cifrai sem --force-overwrite" || ok "recusa cifrai sem --force-overwrite ($(tail -1 "$TMP/r.err" | cut -c1-70)...)"
 infra/scripts/restore.sh "$BKP" --target-db cifrai --force-overwrite --confirm errado >/dev/null 2>&1 && falha "aceitou confirmacao errada" || ok "recusa confirmacao errada"
 [ "$(digest cifrai)" = "$ORIGEM" ] && ok "banco cifrai intacto apos as recusas" || falha "cifrai alterado pelas recusas"
-infra/scripts/restore.sh "$BKP" --target-db cifrai_restored >/dev/null 2>&1 && ok "restore em banco novo cifrai_restored" || falha "restore em banco novo"
+infra/scripts/restore.sh "$BKP" --target-db cifrai_restored >/dev/null 2>"$TMP/r1.err" && ok "restore em banco novo cifrai_restored" || { tail -5 "$TMP/r1.err" | sed 's/^/    /'; falha "restore em banco novo"; }
 infra/scripts/restore.sh "$BKP" --target-db cifrai_restored >/dev/null 2>&1 && falha "reaproveitou banco existente" || ok "recusa banco alvo ja existente"
 
 echo "==> banco restaurado (cifrai_restored) vs origem"
@@ -107,6 +109,7 @@ if command -v age >/dev/null 2>&1; then
   comparar "cifrai_restored_age" "$ORIGEM" "$(digest cifrai_restored_age)"
   BACKUP_AGE_IDENTITY="$TMP/outra.txt" infra/scripts/restore.sh "$BKP_AGE" --target-db cifrai_x >/dev/null 2>&1 && falha "restore .age sem identidade valida" || ok "recusa .age sem identidade valida"
   BACKUP_REQUIRE_ENCRYPTION=1 BACKUP_AGE_RECIPIENT= infra/scripts/backup.sh >/dev/null 2>&1 && falha "REQUIRE_ENCRYPTION=1 sem recipient passou" || ok "REQUIRE_ENCRYPTION=1 sem recipient falha"
+  env -u BACKUP_REQUIRE_ENCRYPTION BACKUP_AGE_RECIPIENT= infra/scripts/backup.sh >/dev/null 2>&1 && falha "padrao sem recipient passou (deveria exigir criptografia)" || ok "padrao (sem BACKUP_REQUIRE_ENCRYPTION) sem recipient falha"
   SO_AGE="$BKP_AGE"
 else
   echo "NAO TESTADO: age ausente no PATH (caminho criptografado)"
@@ -125,7 +128,7 @@ echo "$PRIV" | grep -q '^FAIL' && falha "app-privileges no cifrai restaurado" ||
 
 echo "==> retencao"
 touch -d '30 days ago' "$BACKUP_DIR/cifrai-19990101T000000Z.dump" "$BACKUP_DIR/cifrai-19990101T000000Z.dump.sha256"
-BACKUP_KEEP_DAYS=7 BACKUP_UPLOAD_CMD='cp "$BACKUP_FILE" "$BACKUP_FILE.sha256" "'"$TMP"'/"' infra/scripts/backup.sh >/dev/null 2>&1 || true
+BACKUP_REQUIRE_ENCRYPTION=0 BACKUP_KEEP_DAYS=7 BACKUP_UPLOAD_CMD='cp "$BACKUP_FILE" "$BACKUP_FILE.sha256" "'"$TMP"'/"' infra/scripts/backup.sh >/dev/null 2>&1 || true
 [ ! -e "$BACKUP_DIR/cifrai-19990101T000000Z.dump" ] && ok "retencao removeu backup antigo" || falha "retencao nao removeu"
 ls "$TMP" | grep -q 'sha256' && ok "BACKUP_UPLOAD_CMD executado com BACKUP_FILE/BACKUP_SHA256_FILE" || falha "upload hook"
 

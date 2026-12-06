@@ -5,7 +5,7 @@ import { Button } from '../components/ui/Button';
 import { t, type MessageKey } from '../i18n';
 import { getSyncRuntime } from '../sync/runtime';
 import { AgeFields } from './AgeFields';
-import { ageBand, validateAge, type AgeErrors } from './ageGate';
+import { ageBand, validateAge, withoutAgeErrors, type AgeErrors } from './ageGate';
 import { authErrorKey } from './authErrors';
 import { GoogleButton } from './GoogleButton';
 import { setGoogleSignup } from './googleSignupStore';
@@ -176,9 +176,15 @@ export function AuthPage({ flow }: { flow: Flow }) {
         {!isLogin && (
           <AgeFields
             birthDate={birthDate}
-            onBirthDate={setBirthDate}
+            onBirthDate={(value) => {
+              setBirthDate(value);
+              setFieldErrors((prev) => withoutAgeErrors(prev, ['birthDate', 'guardian']));
+            }}
             consent={consent}
-            onConsent={setConsent}
+            onConsent={(value) => {
+              setConsent(value);
+              setFieldErrors((prev) => withoutAgeErrors(prev, ['guardian']));
+            }}
             errors={fieldErrors}
           />
         )}

@@ -175,7 +175,7 @@ export const messages = {
   'account.error.credentials': 'E-mail ou senha incorretos.',
   'account.error.weak': 'Essa senha é fácil de adivinhar. Escolha outra, mais longa ou diferente.',
   'account.error.registerFailed':
-    'Não foi possível criar a conta com esses dados. Se você já tem conta, entre; senão, tente outro e-mail.',
+    'Não conseguimos criar a conta com esse e-mail. Se ele já é seu, toque em Entrar; se não, use outro e-mail.',
   'account.error.rate': 'Muitas tentativas. Espere um pouco e tente de novo.',
   'account.error.offline': 'Sem conexão. Conecte-se e tente de novo.',
   'account.error.generic': 'Algo deu errado. Tente de novo em instantes.',

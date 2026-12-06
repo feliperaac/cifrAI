@@ -11,7 +11,9 @@ services:
       target: dev
     environment:
       NODE_ENV: development
-      CONTENT_DIR: /repo/packages/content/units
+      # Enquanto `units/` estiver vazio (F2), o servidor conhece as lições do catálogo de fixture do web
+      # (`dev-units/`, espelho de `fixtureCatalog.ts`); sem isso o sync rejeita UNKNOWN_CONTENT_REF.
+      CONTENT_DIR: /repo/packages/content/dev-units
       # a imagem so instala deps do api; sem isso o pnpm tenta instalar as do web ao rodar.
       pnpm_config_verify_deps_before_run: 'false'
     volumes:

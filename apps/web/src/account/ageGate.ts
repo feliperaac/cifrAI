@@ -36,3 +36,10 @@ export function validateAge(birthDate: string, consent: boolean, today?: string)
   else if (band === 'minor' && !consent) errors.guardian = 'account.error.guardianRequired';
   return errors;
 }
+
+/** Tira os erros que o novo valor do campo deixou velhos (o servidor segue sendo a autoridade). */
+export function withoutAgeErrors<T extends AgeErrors>(errors: T, keys: (keyof AgeErrors)[]): T {
+  const next = { ...errors };
+  for (const key of keys) delete next[key];
+  return next;
+}

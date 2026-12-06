@@ -48,6 +48,20 @@ describe('cadastro por e-mail: data de nascimento e idade', () => {
     expect(birthField()).toHaveAccessibleDescription(t('account.field.birthDateHint'));
   });
 
+  it('erro "informe a data" some ao digitar a data (e não esconde o aviso de menor)', async () => {
+    setupRuntime();
+    renderRegister();
+    const user = await fillBasics();
+    await user.click(submitButton());
+    expect(screen.getByText(t('account.error.birthRequired'))).toBeInTheDocument();
+    fireEvent.change(birthField(), { target: { value: birth(9) } });
+    expect(screen.queryByText(t('account.error.birthRequired'))).not.toBeInTheDocument();
+    expect(screen.getByText(t('account.error.underage'))).toBeInTheDocument();
+    fireEvent.change(birthField(), { target: { value: birth(15) } });
+    expect(screen.queryByText(t('account.error.birthRequired'))).not.toBeInTheDocument();
+    expect(screen.queryByText(t('account.error.underage'))).not.toBeInTheDocument();
+  });
+
   it('12 anos: mensagem clara, botão desabilitado e nada é enviado', async () => {
     const register = vi.fn();
     setupRuntime({ register });

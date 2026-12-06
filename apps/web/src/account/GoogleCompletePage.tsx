@@ -6,7 +6,7 @@ import { t, type MessageKey } from '../i18n';
 import { ApiError } from '../sync/apiClient';
 import { getSyncRuntime } from '../sync/runtime';
 import { AgeFields } from './AgeFields';
-import { ageBand, validateAge, type AgeErrors } from './ageGate';
+import { ageBand, validateAge, withoutAgeErrors, type AgeErrors } from './ageGate';
 import { authErrorKey } from './authErrors';
 import { clearGoogleSignup, useGoogleSignup } from './googleSignupStore';
 import { TextField } from './TextField';
@@ -109,9 +109,15 @@ export function GoogleCompletePage() {
         />
         <AgeFields
           birthDate={birthDate}
-          onBirthDate={setBirthDate}
+          onBirthDate={(value) => {
+            setBirthDate(value);
+            setErrors({});
+          }}
           consent={consent}
-          onConsent={setConsent}
+          onConsent={(value) => {
+            setConsent(value);
+            setErrors((prev) => withoutAgeErrors(prev, ['guardian']));
+          }}
           errors={errors}
         />
         {formError !== null && (

@@ -1594,13 +1594,15 @@ body {
 
 .field__control {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 
 .field__input {
   min-height: var(--space-tap);
   min-width: 0;
-  flex: 1;
+  /* Em 360 px o botão ao lado (ex.: "Mostrar senha") desce para a linha de baixo em vez de espremer o campo. */
+  flex: 1 1 12rem;
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-raised);

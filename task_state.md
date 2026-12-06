@@ -5,7 +5,7 @@
 
 **Última atualização:** 2026-12-05
 **Fase atual:** F1 — Núcleo do produto (F0 concluída)
-**Em andamento:** MIG-PG, migração Oracle→PostgreSQL (ADR-0005, branch `feat/postgres`): etapas 0 a 8 implementadas e validadas (VL-0041 a VL-0047); faltam: merge na `main`, desligar o Oracle (ação do usuário) e, se desejado, a etapa 4 (multi-processo e carga). **Próxima tarefa:** F1-24 (telas de conta e claim; fecha a F1-11 com a API real), F1-23 (índice da cota). Afinador (F3-02/F3-04) aguarda o teste do usuário; F1-03/F1-15 quando o usuário quiser
+**Concluída em 2026-12-06:** MIG-PG, migração Oracle→PostgreSQL (ADR-0005; PR #6 mergeado na `main`, merge commit 0a0a688, CI da `main` verde com imagens publicadas; Oracle desligado pelo usuário; VL-0041 a VL-0047). Opcional: etapa 4 (multi-processo e carga), `deploy.sh`/`compose.prod.yaml` com backup agendado e cópia fora da VM. **Próxima tarefa:** F1-24 (telas de conta e claim; fecha a F1-11 com a API real), F1-23 (índice da cota). Afinador (F3-02/F3-04) aguarda o teste do usuário; F1-03/F1-15 quando o usuário quiser
 **Ambiente:** VM dev (PostgreSQL 17 em container, ADR-0005; staging em https://cifrai.feliperalab.com) · VM prod: ainda não provisionada
 
 ## Regras de uso

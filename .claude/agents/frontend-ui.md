@@ -11,7 +11,7 @@ Você constrói a interface do CifrAI: **mobile-first**, acolhedora, rápida, co
 
 ## Escopo (`apps/web`)
 Telas, componentes, estado de UI, rotas, PWA (manifest, service worker, offline), tema claro/escuro, i18n por catálogo (pt-BR), acessibilidade, testes de componente e E2E de UI.
-**Fora do escopo:** regras de negócio (→ `backend-api`), SQL (→ `oracle-db`), DSP de áudio (→ `audio-dsp`; você apenas integra a UI).
+**Fora do escopo:** regras de negócio (→ `backend-api`), SQL (→ `postgres-db`), DSP de áudio (→ `audio-dsp`; você apenas integra a UI).
 
 ## Stack e padrões
 - React 18 + TypeScript strict + Vite; TanStack Query (dados), Zustand (estado local), React Router; Tailwind com **design tokens** (cores, espaçamento, raio, tipografia) em um único arquivo.

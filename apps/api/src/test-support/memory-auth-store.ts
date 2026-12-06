@@ -11,7 +11,13 @@ export function createMemoryAuthStore() {
       if ([...users.values()].some((u) => u.email === user.email)) {
         throw new AppError(409, 'EMAIL_TAKEN', 'Este e-mail ja esta cadastrado.');
       }
-      users.set(user.id, { ...user, leftHanded: false, createdAt: session.createdAt });
+      users.set(user.id, {
+        ...user,
+        googleSub: user.googleSub ?? null,
+        birthDate: user.birthDate ?? null,
+        leftHanded: false,
+        createdAt: session.createdAt,
+      });
       sessions.set(session.id, toSession(session));
     },
     async findUserByEmail(email) {

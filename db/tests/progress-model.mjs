@@ -1,64 +1,66 @@
-// F1-07: modelo de progresso (ADR-0002 item 8) como CIFRAI_APP.
-// Uso (ver db/README.md):
-//   docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps \
-//     -v ./db/tests/progress-model.mjs:/repo/apps/api/scripts/progress-model.mjs:ro api node scripts/progress-model.mjs
-// Prova: privilegios minimos por tabela, ON DELETE CASCADE, constraints, executeMany + batchErrors (thin).
-// Tudo em UMA transacao que termina em ROLLBACK (nada e gravado); no fim confere que nao sobrou nada.
-// Bind variables sempre; nao imprime segredos.
-import { randomBytes } from 'node:crypto';
-import oracledb from 'oracledb';
+// F1-07 (PostgreSQL): modelo de progresso (ADR-0002 item 8) como cifrai_app.
+// Uso: PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cifrai_app PGPASSWORD=... PGDATABASE=cifrai node db/tests/progress-model.mjs
+// Prova: privilegios minimos por tabela, ON DELETE CASCADE, constraints (nomes estaveis), INSERT em lote com
+// unnest + ON CONFLICT DO NOTHING RETURNING, e cascade da exclusao de conta.
+// Tudo em UMA transacao que termina em ROLLBACK; no fim confere que nao sobrou nada. Bind variables sempre.
+import { createRequire } from 'node:module';
+import { randomBytes, randomUUID } from 'node:crypto';
 
-const schema = process.env.ORACLE_SCHEMA ?? 'CIFRAI_MIG';
-const conn = await oracledb.getConnection({
-  user: process.env.ORACLE_USER,
-  password: process.env.ORACLE_PASSWORD,
-  connectString: `${process.env.ORACLE_HOST ?? 'host.docker.internal'}:${process.env.ORACLE_PORT ?? '1521'}/${process.env.ORACLE_SERVICE}`,
+const pg = await import('pg')
+  .then((m) => m.default)
+  .catch(() => createRequire(new URL('../../apps/api/package.json', import.meta.url))('pg'));
+
+const client = new pg.Client({
+  host: process.env.PGHOST ?? '127.0.0.1',
+  port: Number(process.env.PGPORT ?? 5432),
+  user: process.env.PGUSER ?? 'cifrai_app',
+  password: process.env.PGPASSWORD,
+  database: process.env.PGDATABASE ?? 'cifrai',
 });
-conn.currentSchema = schema;
-const OBJ = { outFormat: oracledb.OUT_FORMAT_OBJECT };
+await client.connect();
 let failed = false;
 const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name} ${detail}`);
   if (!ok) failed = true;
 };
-const expectOra = async (name, sql, binds, code) => {
-  // SAVEPOINT por tentativa: um erro de constraint nao deve contaminar o resto da transacao.
-  await conn.execute('SAVEPOINT sp_expect');
+const expectErr = async (name, sql, params, code, constraint) => {
+  await client.query('SAVEPOINT sp_expect');
   try {
-    await conn.execute(sql, binds);
+    await client.query(sql, params);
     check(name, false, 'executou sem erro');
   } catch (e) {
-    check(name, String(e.message).includes(code), String(e.message).split('\n')[0]);
+    const ok = e.code === code && (constraint === undefined || e.constraint === constraint);
+    check(name, ok, `code=${e.code} constraint=${e.constraint ?? '-'}`);
   }
-  await conn.execute('ROLLBACK TO SAVEPOINT sp_expect');
+  await client.query('ROLLBACK TO SAVEPOINT sp_expect');
 };
-const count = async (table, where, binds) =>
-  (await conn.execute(`SELECT COUNT(1) AS N FROM ${table} WHERE ${where}`, binds, OBJ)).rows[0].N;
+// count(*) e bigint: o pg devolve string.
+const count = async (table, where, params) =>
+  Number(
+    (await client.query(`SELECT count(*) AS n FROM ${table} WHERE ${where}`, params)).rows[0].n,
+  );
 
 const TABLES = {
-  PROGRESS_EVENTS: ['INSERT', 'SELECT'],
-  SYNC_DEVICES: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
-  USER_PROGRESS_STATE: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
-  DAILY_ACTIVITY: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
-  LESSON_PROGRESS: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
-  REVIEW_CARDS: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
-  GUEST_CLAIMS: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  progress_events: ['INSERT', 'SELECT'],
+  sync_devices: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  user_progress_state: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  daily_activity: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  lesson_progress: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  review_cards: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  guest_claims: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  sessions: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
 };
 
-// 1. Privilegios concedidos (dicionario) e FKs com ON DELETE CASCADE
-const privs = (
-  await conn.execute(
-    `SELECT TABLE_NAME, PRIVILEGE FROM ALL_TAB_PRIVS
-      WHERE GRANTEE = SYS_CONTEXT('USERENV','SESSION_USER') AND TABLE_SCHEMA = :s`,
-    { s: schema },
-    OBJ,
-  )
-).rows;
+// 1. Privilegios concedidos (so os 4 DML; nada de TRUNCATE/REFERENCES/TRIGGER) e FKs com ON DELETE CASCADE
 for (const [t, expected] of Object.entries(TABLES)) {
-  const got = privs
-    .filter((r) => r.TABLE_NAME === t)
-    .map((r) => r.PRIVILEGE)
-    .sort();
+  const got = (
+    await client.query(
+      `SELECT privilege_type FROM information_schema.role_table_grants
+        WHERE grantee = 'cifrai_app' AND table_schema = 'cifrai' AND table_name = $1
+        ORDER BY privilege_type`,
+      [t],
+    )
+  ).rows.map((r) => r.privilege_type);
   check(
     `privilegios ${t}`,
     JSON.stringify(got) === JSON.stringify(expected),
@@ -66,261 +68,331 @@ for (const [t, expected] of Object.entries(TABLES)) {
   );
 }
 const fks = (
-  await conn.execute(
-    `SELECT TABLE_NAME, DELETE_RULE FROM ALL_CONSTRAINTS
-      WHERE OWNER = :s AND CONSTRAINT_TYPE = 'R' AND R_CONSTRAINT_NAME = 'PK_USERS'`,
-    { s: schema },
-    OBJ,
+  await client.query(
+    `SELECT c.conrelid::regclass::text AS tbl, c.confdeltype AS rule
+       FROM pg_constraint c
+      WHERE c.contype = 'f' AND c.confrelid = 'cifrai.users'::regclass`,
   )
 ).rows;
 for (const t of Object.keys(TABLES)) {
-  const r = fks.find((x) => x.TABLE_NAME === t);
-  check(`FK ${t} -> USERS ON DELETE CASCADE`, r?.DELETE_RULE === 'CASCADE', r?.DELETE_RULE);
+  const r = fks.find((x) => x.tbl === t || x.tbl === `cifrai.${t}`);
+  check(`FK ${t} -> users ON DELETE CASCADE`, r?.rule === 'c', r?.rule);
 }
 const uq = (
-  await conn.execute(
-    `SELECT COUNT(1) AS N FROM ALL_CONS_COLUMNS cc JOIN ALL_CONSTRAINTS c
-       ON c.OWNER = cc.OWNER AND c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME
-      WHERE c.OWNER = :s AND c.TABLE_NAME = 'PROGRESS_EVENTS' AND c.CONSTRAINT_TYPE = 'U'
-        AND cc.COLUMN_NAME = 'SERVER_SEQ'`,
-    { s: schema },
-    OBJ,
+  await client.query(
+    `SELECT count(*)::int AS n FROM pg_constraint
+      WHERE conname = 'uq_progress_events_server_seq' AND contype = 'u'`,
   )
-).rows[0].N;
-check('UNIQUE em PROGRESS_EVENTS.SERVER_SEQ existe', uq === 1);
+).rows[0].n;
+check('UNIQUE em progress_events.server_seq existe', uq === 1);
+const ix = (
+  await client.query(
+    `SELECT indexdef FROM pg_indexes WHERE schemaname = 'cifrai' AND indexname = 'ix_progress_events_user_received'`,
+  )
+).rows;
+check(
+  'indice (user_id, received_at) da F1-23 existe',
+  ix.length === 1 && /\(user_id, received_at\)/.test(ix[0].indexdef),
+);
 
-// 2. Dados de teste (transacao unica, sempre revertida)
-const mkUser = async (email) => {
-  const r = await conn.execute(
-    `INSERT INTO USERS (EMAIL, PASSWORD_HASH) VALUES (:e, 'x') RETURNING ID INTO :id`,
-    { e: email, id: { type: oracledb.BUFFER, dir: oracledb.BIND_OUT } },
-  );
-  return r.outBinds.id[0];
-};
+await client.query('BEGIN');
+
+// 2. Dados de teste
 const tag = randomBytes(4).toString('hex');
+const mkUser = async (email) =>
+  (
+    await client.query("INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id", [
+      email,
+    ])
+  ).rows[0].id;
 const userA = await mkUser(`f1-07-a-${tag}@example.invalid`);
 const userB = await mkUser(`f1-07-b-${tag}@example.invalid`);
+const DEV = randomUUID();
 
-const TS = `TO_TIMESTAMP_TZ(:ts, 'YYYY-MM-DD"T"HH24:MI:SS.FF3TZH:TZM')`;
-const EV_SQL = `INSERT INTO PROGRESS_EVENTS
-  (ID, USER_ID, DEVICE_ID, CLIENT_SEQ, EVENT_TYPE, SCHEMA_VERSION, CONTENT_VERSION, SUBJECT_KEY,
-   PAYLOAD, PAYLOAD_HASH, CLIENT_TS, EFFECTIVE_TS, CLIENT_TZ, LOCAL_DATE, LATE)
-  VALUES (:id, :u, :dev, :seq, 'lesson.completed', 1, '1', :subj, :payload, :hash,
-          ${TS}, ${TS}, 'America/Rio_Branco', TO_DATE(:d, 'YYYY-MM-DD'), :late)`;
-const ev = (user, seq, payload = '{"lessonId":"u01.l01"}') => ({
-  id: randomBytes(16),
+const EV_SQL = `INSERT INTO progress_events
+  (id, user_id, device_id, client_seq, event_type, schema_version, content_version, subject_key,
+   payload, payload_hash, client_ts, effective_ts, client_tz, local_date, late)
+  VALUES ($1, $2, $3, $4, 'lesson.completed', 1, '1', $5, $6, $7, $8, $8, 'America/Rio_Branco', $9, $10)`;
+const ev = (user, seq, over = {}) => ({
+  id: randomUUID(),
   u: user,
-  dev: Buffer.alloc(16, 1),
+  dev: DEV,
   seq,
   subj: 'u01.l01',
-  payload,
+  payload: '{"lessonId":"u01.l01"}',
   hash: randomBytes(32),
-  ts: '2026-11-15T12:00:00.000+00:00',
+  ts: '2026-11-15T12:00:00.000Z',
   d: '2026-11-15',
-  late: 0,
+  late: false,
+  ...over,
 });
-const insertEv = (e) => conn.execute(EV_SQL, e);
+const args = (e) => [e.id, e.u, e.dev, e.seq, e.subj, e.payload, e.hash, e.ts, e.d, e.late];
+const insertEv = (e) => client.query(EV_SQL, args(e));
 
-await insertEv(ev(userA, 1));
-check('INSERT PROGRESS_EVENTS (evento valido)', true);
-check(
-  'SELECT PROGRESS_EVENTS',
-  (await count('PROGRESS_EVENTS', 'USER_ID = :u', { u: userA })) === 1,
-);
+const first = ev(userA, 1);
+await insertEv(first);
+check('INSERT progress_events (evento valido)', true);
+check('SELECT progress_events', (await count('progress_events', 'user_id = $1', [userA])) === 1);
 
-// 3. Menor privilegio em PROGRESS_EVENTS: sem UPDATE/DELETE direto
-await expectOra(
-  'UPDATE PROGRESS_EVENTS negado',
-  `UPDATE PROGRESS_EVENTS SET LATE = 1 WHERE USER_ID = :u`,
-  { u: userA },
-  'ORA-01031',
+// 3. Menor privilegio em progress_events
+await expectErr(
+  'UPDATE progress_events negado',
+  'UPDATE progress_events SET late = true WHERE user_id = $1',
+  [userA],
+  '42501',
 );
-await expectOra(
-  'DELETE PROGRESS_EVENTS negado',
-  `DELETE FROM PROGRESS_EVENTS WHERE USER_ID = :u`,
-  { u: userA },
-  'ORA-01031',
+await expectErr(
+  'DELETE progress_events negado',
+  'DELETE FROM progress_events WHERE user_id = $1',
+  [userA],
+  '42501',
 );
+await expectErr('TRUNCATE progress_events negado', 'TRUNCATE progress_events', [], '42501');
 
 // 4. Constraints
-await expectOra('CHECK PAYLOAD IS JSON', EV_SQL, ev(userA, 2, 'nao-json'), 'ORA-02290');
-await expectOra('CHECK LATE IN (0,1)', EV_SQL, { ...ev(userA, 3), late: 2 }, 'ORA-02290');
-await expectOra(
-  'PK PROGRESS_EVENTS (eventId duplicado)',
+await expectErr(
+  'CHECK payload IS JSON OBJECT (texto)',
   EV_SQL,
-  {
-    ...ev(userA, 4),
-    id: (await conn.execute(`SELECT ID FROM PROGRESS_EVENTS WHERE USER_ID = :u`, { u: userA }, OBJ))
-      .rows[0].ID,
-  },
-  'ORA-00001',
+  args(ev(userA, 2, { payload: 'nao-json' })),
+  '23514',
+  'ck_progress_events_payload',
 );
-await expectOra(
-  'SERVER_SEQ e GENERATED ALWAYS (valor explicito negado)',
-  `INSERT INTO PROGRESS_EVENTS (ID, USER_ID, DEVICE_ID, CLIENT_SEQ, EVENT_TYPE, SCHEMA_VERSION, CONTENT_VERSION,
-     PAYLOAD, PAYLOAD_HASH, CLIENT_TS, EFFECTIVE_TS, CLIENT_TZ, LOCAL_DATE, SERVER_SEQ)
-   VALUES (:id, :u, :dev, 1, 't', 1, '1', '{}', :hash, SYSTIMESTAMP, SYSTIMESTAMP, 'UTC', TRUNC(SYSDATE), 1)`,
-  { id: randomBytes(16), u: userA, dev: Buffer.alloc(16, 1), hash: randomBytes(32) },
-  'ORA-32795',
-);
-await expectOra(
-  'FK PROGRESS_EVENTS.USER_ID (usuario inexistente)',
+await expectErr(
+  'CHECK payload IS JSON OBJECT (array nao e objeto)',
   EV_SQL,
-  ev(randomBytes(16), 5),
-  'ORA-02291',
+  args(ev(userA, 2, { payload: '[1]' })),
+  '23514',
+  'ck_progress_events_payload',
 );
-await expectOra(
-  'NOT NULL PROGRESS_EVENTS.PAYLOAD_HASH',
+await expectErr(
+  'CHECK payload <= 4000 chars',
   EV_SQL,
-  { ...ev(userA, 6), hash: null },
-  'ORA-01400',
+  args(ev(userA, 2, { payload: JSON.stringify({ x: 'a'.repeat(4000) }) })),
+  '23514',
+  'ck_progress_events_payload_size',
 );
-await expectOra(
-  'CHECK DAILY_ACTIVITY.GOAL_MET IN (0,1)',
-  `INSERT INTO DAILY_ACTIVITY (USER_ID, LOCAL_DATE, GOAL_MET) VALUES (:u, TO_DATE('2026-11-15','YYYY-MM-DD'), 2)`,
-  { u: userA },
-  'ORA-02290',
+await expectErr(
+  'CHECK payload_hash = 32 bytes',
+  EV_SQL,
+  args(ev(userA, 2, { hash: randomBytes(16) })),
+  '23514',
+  'ck_progress_events_hash_len',
 );
-await expectOra(
-  'CHECK DAILY_ACTIVITY.COUNTS_FOR_STREAK IN (0,1)',
-  `INSERT INTO DAILY_ACTIVITY (USER_ID, LOCAL_DATE, COUNTS_FOR_STREAK) VALUES (:u, TO_DATE('2026-11-15','YYYY-MM-DD'), 2)`,
-  { u: userA },
-  'ORA-02290',
+await expectErr(
+  'PK progress_events (eventId duplicado)',
+  EV_SQL,
+  args(ev(userA, 4, { id: first.id })),
+  '23505',
+  'pk_progress_events',
+);
+await expectErr(
+  'server_seq e GENERATED ALWAYS (valor explicito negado)',
+  `INSERT INTO progress_events (id, user_id, device_id, client_seq, event_type, schema_version, content_version,
+     payload, payload_hash, client_ts, effective_ts, client_tz, local_date, server_seq)
+   VALUES ($1, $2, $3, 1, 't', 1, '1', '{}', $4, now(), now(), 'UTC', current_date, 1)`,
+  [randomUUID(), userA, DEV, randomBytes(32)],
+  '428C9',
+);
+await expectErr(
+  'FK progress_events.user_id (usuario inexistente)',
+  EV_SQL,
+  args(ev(randomUUID(), 5)),
+  '23503',
+  'fk_progress_events_user',
+);
+await expectErr(
+  'NOT NULL progress_events.payload_hash',
+  EV_SQL,
+  args(ev(userA, 6, { hash: null })),
+  '23502',
+);
+await expectErr(
+  'tipo boolean: late = 2 recusado',
+  EV_SQL,
+  args(ev(userA, 6, { late: 2 })),
+  '22P02',
+);
+await expectErr(
+  'CHECK sessions.client_kind',
+  "INSERT INTO sessions (id, user_id, token_hash, client_kind, expires_at, absolute_expires_at) VALUES ($1, $2, $3, 'tv', now(), now())",
+  [randomUUID(), userA, randomBytes(32)],
+  '23514',
+  'ck_sessions_client_kind',
+);
+await expectErr(
+  'CHECK sessions.token_hash = 32 bytes',
+  'INSERT INTO sessions (id, user_id, token_hash, expires_at, absolute_expires_at) VALUES ($1, $2, $3, now(), now())',
+  [randomUUID(), userA, randomBytes(8)],
+  '23514',
+  'ck_sessions_token_hash_len',
+);
+const tokenHash = randomBytes(32);
+await client.query(
+  'INSERT INTO sessions (id, user_id, token_hash, expires_at, absolute_expires_at) VALUES ($1, $2, $3, now(), now())',
+  [randomUUID(), userA, tokenHash],
+);
+await expectErr(
+  'UNIQUE sessions.token_hash',
+  'INSERT INTO sessions (id, user_id, token_hash, expires_at, absolute_expires_at) VALUES ($1, $2, $3, now(), now())',
+  [randomUUID(), userB, tokenHash],
+  '23505',
+  'uq_sessions_token_hash',
 );
 
-// 5. executeMany + batchErrors (thin mode)
-const mode = oracledb.thin ? 'thin' : 'thick';
-check('node-oracledb em thin mode', mode === 'thin', `mode=${mode} lib=${oracledb.versionString}`);
-const base = ev(userA, 10);
-const batch = [ev(userA, 11), { ...ev(userA, 12), id: base.id }, ev(userA, 13), ev(userA, 14)];
-await insertEv(base);
-const before = await count('PROGRESS_EVENTS', 'USER_ID = :u', { u: userA });
-const r1 = await conn.executeMany(EV_SQL, batch, { batchErrors: true });
-const after = await count('PROGRESS_EVENTS', 'USER_ID = :u', { u: userA });
-const errs1 = r1.batchErrors ?? [];
+// 5. INSERT em lote (unnest + ON CONFLICT DO NOTHING RETURNING), padrao do ADR-0005
+// $1 ids, $2 seqs, $3 device, $4 hashes, $5 user
+const BATCH = `INSERT INTO progress_events
+  (id, user_id, device_id, client_seq, event_type, schema_version, content_version, payload, payload_hash,
+   client_ts, effective_ts, client_tz, local_date)
+  SELECT t.id, $5::uuid, $3::uuid, t.seq, 'lesson.completed', 1, '1', '{"a":1}', t.hash,
+         now(), now(), 'UTC', current_date
+    FROM unnest($1::uuid[], $2::bigint[], $4::bytea[]) AS t(id, seq, hash)
+  ON CONFLICT (id) DO NOTHING RETURNING id`;
+const ids = [randomUUID(), first.id, randomUUID(), randomUUID()];
+const before = await count('progress_events', 'user_id = $1', [userA]);
+const rb = await client.query(BATCH, [
+  ids,
+  [11, 12, 13, 14],
+  DEV,
+  [randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32)],
+  userA,
+]);
+const after = await count('progress_events', 'user_id = $1', [userA]);
+const got = rb.rows.map((r) => r.id).sort();
+const want = [ids[0], ids[2], ids[3]].sort();
 check(
-  'batchErrors: so o ID duplicado falha (ORA-00001, offset 1)',
-  errs1.length === 1 && errs1[0].offset === 1 && String(errs1[0].message).includes('ORA-00001'),
-  JSON.stringify(errs1.map((e) => [e.offset, String(e.message).split(':')[0]])),
+  'lote: so o id duplicado e ignorado (ausente do RETURNING)',
+  JSON.stringify(got) === JSON.stringify(want),
+  `retornados=${got.length}`,
 );
+check('lote: os demais entram', after - before === 3, `delta=${after - before}`);
+const rb2 = await client.query(BATCH, [
+  ids,
+  [11, 12, 13, 14],
+  DEV,
+  [randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32)],
+  userA,
+]);
 check(
-  'batchErrors: os demais entram',
-  r1.rowsAffected === 3 && after - before === 3,
-  `rowsAffected=${r1.rowsAffected} delta=${after - before}`,
+  'lote reenviado: idempotente (0 linhas novas)',
+  rb2.rowCount === 0 && (await count('progress_events', 'user_id = $1', [userA])) === after,
 );
-const mixed = [
-  ev(userA, 20),
-  ev(userA, 21, 'nao-json'),
-  ev(userA, 22),
-  { ...ev(userA, 23), id: base.id },
-];
-const r2 = await conn.executeMany(EV_SQL, mixed, { batchErrors: true });
-const errs2 = (r2.batchErrors ?? []).map((e) => [e.offset, String(e.message).split(':')[0]]);
+// Corrida entre usuarios: mesmo id vindo de B e ignorado silenciosamente (alvo ON CONFLICT (id)); API reconsulta o dono.
+const rb3 = await client.query(BATCH, [[ids[0]], [99], DEV, [randomBytes(32)], userB]);
+const owner = (await client.query('SELECT user_id FROM progress_events WHERE id = $1', [ids[0]]))
+  .rows[0].user_id;
 check(
-  'batchErrors: erros mistos reportam offset correto (1=ORA-02290, 3=ORA-00001)',
-  JSON.stringify(errs2) ===
-    JSON.stringify([
-      [1, 'ORA-02290'],
-      [3, 'ORA-00001'],
-    ]) && r2.rowsAffected === 2,
-  JSON.stringify(errs2),
+  'lote: id de outro usuario nao insere nem muda o dono',
+  rb3.rowCount === 0 && owner === userA,
 );
 const seqs = (
-  await conn.execute(
-    `SELECT SERVER_SEQ FROM PROGRESS_EVENTS WHERE USER_ID = :u ORDER BY SERVER_SEQ`,
-    { u: userA },
-    OBJ,
+  await client.query(
+    'SELECT server_seq FROM progress_events WHERE user_id = $1 ORDER BY server_seq',
+    [userA],
   )
-).rows.map((r) => r.SERVER_SEQ);
+).rows.map((r) => Number(r.server_seq));
 check(
-  'SERVER_SEQ unico e crescente',
+  'server_seq unico e crescente',
   seqs.length > 1 && seqs.every((v, i) => i === 0 || v > seqs[i - 1]),
   `n=${seqs.length}`,
 );
+const txt = (await client.query('SELECT payload FROM progress_events WHERE id = $1', [first.id]))
+  .rows[0].payload;
+check('payload gravado byte a byte (text, sem reordenar)', txt === first.payload);
 
-// 6. Tabelas de projecao: DML + constraints de PK, depois cascade
-await conn.execute(`INSERT INTO USER_PROGRESS_STATE (USER_ID) VALUES (:u)`, { u: userA });
-await conn.execute(
-  `UPDATE USER_PROGRESS_STATE SET XP_TOTAL = :x, STATE_VERSION = STATE_VERSION + 1 WHERE USER_ID = :u`,
-  { x: 10, u: userA },
+// 6. Projecoes: DML + PK
+await client.query('INSERT INTO user_progress_state (user_id) VALUES ($1)', [userA]);
+await client.query(
+  'UPDATE user_progress_state SET xp_total = $1, state_version = state_version + 1 WHERE user_id = $2',
+  [10, userA],
 );
-await conn.execute(`SELECT XP_TOTAL FROM USER_PROGRESS_STATE WHERE USER_ID = :u FOR UPDATE`, {
-  u: userA,
-});
-check('USER_PROGRESS_STATE insert/update/select for update', true);
-await conn.execute(`INSERT INTO SYNC_DEVICES (USER_ID, DEVICE_ID) VALUES (:u, :d)`, {
-  u: userA,
-  d: Buffer.alloc(16, 1),
-});
-await conn.execute(
-  `INSERT INTO DAILY_ACTIVITY (USER_ID, LOCAL_DATE, XP) VALUES (:u, TO_DATE('2026-11-15','YYYY-MM-DD'), 10)`,
-  { u: userA },
+await client.query('SELECT xp_total FROM user_progress_state WHERE user_id = $1 FOR UPDATE', [
+  userA,
+]);
+check('user_progress_state insert/update/select for update', true);
+await client.query('INSERT INTO sync_devices (user_id, device_id) VALUES ($1, $2)', [userA, DEV]);
+await client.query(
+  "INSERT INTO daily_activity (user_id, local_date, xp) VALUES ($1, '2026-11-15', 10)",
+  [userA],
 );
-await conn.execute(`INSERT INTO LESSON_PROGRESS (USER_ID, LESSON_ID) VALUES (:u, 'u01.l01')`, {
-  u: userA,
-});
-await conn.execute(
-  `INSERT INTO REVIEW_CARDS (USER_ID, CARD_ID, EASINESS, INTERVAL_DAYS, REPETITIONS, DUE_AT)
-   VALUES (:u, 'c01', 2.5, 1, 0, SYSTIMESTAMP)`,
-  { u: userA },
+await client.query("INSERT INTO lesson_progress (user_id, lesson_id) VALUES ($1, 'u01.l01')", [
+  userA,
+]);
+await client.query(
+  "INSERT INTO review_cards (user_id, card_id, easiness, interval_days, repetitions, due_at) VALUES ($1, 'c01', 2.5, 1, 0, now())",
+  [userA],
 );
-const guest = randomBytes(16);
-await conn.execute(`INSERT INTO GUEST_CLAIMS (GUEST_ID, USER_ID) VALUES (:g, :u)`, {
-  g: guest,
-  u: userA,
-});
-await expectOra(
-  'PK GUEST_CLAIMS (mesmo guestId por outro usuario)',
-  `INSERT INTO GUEST_CLAIMS (GUEST_ID, USER_ID) VALUES (:g, :u)`,
-  { g: guest, u: userB },
-  'ORA-00001',
+const guest = randomUUID();
+await client.query('INSERT INTO guest_claims (guest_id, user_id) VALUES ($1, $2)', [guest, userA]);
+await expectErr(
+  'PK guest_claims (mesmo guestId por outro usuario)',
+  'INSERT INTO guest_claims (guest_id, user_id) VALUES ($1, $2)',
+  [guest, userB],
+  '23505',
+  'pk_guest_claims',
 );
-await expectOra(
-  'PK composta LESSON_PROGRESS',
-  `INSERT INTO LESSON_PROGRESS (USER_ID, LESSON_ID) VALUES (:u, 'u01.l01')`,
-  { u: userA },
-  'ORA-00001',
+await expectErr(
+  'PK composta lesson_progress',
+  "INSERT INTO lesson_progress (user_id, lesson_id) VALUES ($1, 'u01.l01')",
+  [userA],
+  '23505',
+  'pk_lesson_progress',
 );
-// usuario B so com um evento e um estado, para provar que o cascade nao toca em outro usuario
+await expectErr(
+  'PK composta sync_devices',
+  'INSERT INTO sync_devices (user_id, device_id) VALUES ($1, $2)',
+  [userA, DEV],
+  '23505',
+  'pk_sync_devices',
+);
+await expectErr(
+  'PK daily_activity',
+  "INSERT INTO daily_activity (user_id, local_date) VALUES ($1, '2026-11-15')",
+  [userA],
+  '23505',
+  'pk_daily_activity',
+);
+await expectErr(
+  'NOT NULL review_cards.due_at',
+  "INSERT INTO review_cards (user_id, card_id, easiness, interval_days, repetitions) VALUES ($1, 'c02', 2.5, 1, 0)",
+  [userA],
+  '23502',
+);
+await expectErr(
+  'numeric(4,2) review_cards.easiness estoura',
+  "INSERT INTO review_cards (user_id, card_id, easiness, interval_days, repetitions, due_at) VALUES ($1, 'c03', 100, 1, 0, now())",
+  [userA],
+  '22003',
+);
 await insertEv(ev(userB, 1));
-await conn.execute(`INSERT INTO USER_PROGRESS_STATE (USER_ID) VALUES (:u)`, { u: userB });
+await client.query('INSERT INTO user_progress_state (user_id) VALUES ($1)', [userB]);
 
-const perUser = {
-  PROGRESS_EVENTS: 'USER_ID',
-  SYNC_DEVICES: 'USER_ID',
-  USER_PROGRESS_STATE: 'USER_ID',
-  DAILY_ACTIVITY: 'USER_ID',
-  LESSON_PROGRESS: 'USER_ID',
-  REVIEW_CARDS: 'USER_ID',
-  GUEST_CLAIMS: 'USER_ID',
-};
-for (const t of Object.keys(perUser)) {
-  check(
-    `pre-cascade ${t} tem linhas do usuario A`,
-    (await count(t, 'USER_ID = :u', { u: userA })) > 0,
-  );
+const perUser = Object.keys(TABLES);
+for (const t of perUser) {
+  check(`pre-cascade ${t} tem linhas do usuario A`, (await count(t, 'user_id = $1', [userA])) > 0);
 }
 
-// 7. Exclusao de conta: so DELETE FROM USERS; o cascade apaga as 7 tabelas sem DELETE direto em PROGRESS_EVENTS
-await conn.execute(`DELETE FROM USERS WHERE ID = :u`, { u: userA });
-for (const t of Object.keys(perUser)) {
-  check(
-    `cascade ${t} zerado apos DELETE USERS`,
-    (await count(t, 'USER_ID = :u', { u: userA })) === 0,
-  );
+// 7. Exclusao de conta: so DELETE FROM users; o cascade apaga tudo, inclusive progress_events (sem DELETE direto)
+await client.query('DELETE FROM users WHERE id = $1', [userA]);
+for (const t of perUser) {
+  check(`cascade ${t} zerado apos DELETE users`, (await count(t, 'user_id = $1', [userA])) === 0);
 }
 check(
-  'cascade nao afeta outro usuario (PROGRESS_EVENTS de B intacto)',
-  (await count('PROGRESS_EVENTS', 'USER_ID = :u', { u: userB })) === 1,
+  'cascade nao afeta outro usuario (progress_events de B intacto)',
+  (await count('progress_events', 'user_id = $1', [userB])) === 1,
 );
 
-// 8. Reverte tudo e confirma que nao sobrou nada
-await conn.rollback();
-const leftUsers = await count('USERS', `EMAIL LIKE :p`, { p: `f1-07-%-${tag}@example.invalid` });
-check('rollback: nenhum usuario de teste sobrou', leftUsers === 0);
-for (const t of Object.keys(perUser)) {
-  const n = await count(t, 'USER_ID IN (:a, :b)', { a: userA, b: userB });
-  check(`rollback: ${t} sem lixo`, n === 0);
+// 8. Rollback e verificacao de lixo
+await client.query('ROLLBACK');
+check(
+  'rollback: nenhum usuario de teste sobrou',
+  (await count('users', 'email LIKE $1', [`f1-07-%-${tag}@example.invalid`])) === 0,
+);
+for (const t of perUser) {
+  check(
+    `rollback: ${t} sem lixo`,
+    (await count(t, 'user_id = ANY($1::uuid[])', [[userA, userB]])) === 0,
+  );
 }
-await conn.close();
+await client.end();
 process.exit(failed ? 1 : 0);

@@ -1,5 +1,10 @@
 # Overrides de dev: bind mounts + hot reload + portas diretas para debug.
 services:
+  postgres:
+    # Sem senhas default: as de POSTGRES_PASSWORD/PG_*_PASSWORD vem do .env (ou do ambiente, como em `pnpm validate --db`).
+    ports:
+      - '127.0.0.1:${PG_DEV_PORT:-5432}:5432'
+
   api:
     image: cifrai-api-dev:${IMAGE_TAG:-local}
     build:

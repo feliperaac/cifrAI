@@ -1,0 +1,16 @@
+# Override do banco efemero de `pnpm validate --db` (projeto cifrai-dbtest): sem porta publicada,
+# para nao colidir com o Postgres do stack dev em 127.0.0.1:5432. Acesso so pela rede interna do projeto.
+services:
+  postgres:
+    ports: !reset []
+  api:
+    ports: !reset []
+  web:
+    ports: !reset []
+
+# Sub-rede propria: a do compose base (172.31.250.0/24) colide com a do stack dev quando ele esta no ar.
+networks:
+  internal:
+    ipam:
+      config: !override
+        - subnet: 172.31.249.0/24

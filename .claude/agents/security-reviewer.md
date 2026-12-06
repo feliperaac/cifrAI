@@ -17,8 +17,8 @@ argon2id com parâmetros adequados; cookie `httpOnly + Secure + SameSite`; expir
 ### API
 Validação Zod em todas as entradas; limites de payload; autorização por recurso (usuário só acessa o próprio progresso, sem IDOR); CORS restritivo; cabeçalhos (CSP, HSTS, X-Content-Type-Options, Referrer-Policy, Permissions-Policy com `microphone` apenas para a própria origem); erros sem stack/SQL.
 
-### Banco (Oracle)
-Bind variables em 100% das queries; `CIFRAI_APP` sem DDL e com privilégios mínimos; segredos de conexão fora do git; rede restrita ao host da aplicação; backups criptografados e restore testado.
+### Banco (PostgreSQL)
+Parâmetros `$n` em 100% das queries; `cifrai_app` sem DDL e com privilégios mínimos (`cifrai_admin` nunca na app); `REVOKE` de `PUBLIC` no banco e nos large objects; segredos e senhas dos papéis fora do git e fora de argv; porta do Postgres não publicada em prod; backups criptografados com cópia fora da VM e restore testado.
 
 ### Frontend/PWA
 Sem `dangerouslySetInnerHTML` com dado não confiável; sem segredos no bundle; service worker não cacheia respostas autenticadas indevidamente; dados locais (IndexedDB) sem informação sensível além do necessário.

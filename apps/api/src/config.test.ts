@@ -2,18 +2,56 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from './config.js';
 
 const valid = {
-  ORACLE_SERVICE: 'ORCL',
-  ORACLE_PASSWORD: 'p@ss-secreta',
+  PG_PASSWORD: 'p@ss-secreta',
   SESSION_SECRET: 'segredo-de-teste-com-mais-de-32-caracteres',
 };
 
 describe('loadConfig', () => {
-  it('aplica defaults e monta connectString', () => {
+  it('aplica defaults do PostgreSQL', () => {
     const c = loadConfig(valid);
     expect(c.port).toBe(3000);
-    expect(c.oracle.user).toBe('CIFRAI_APP');
-    expect(c.oracle.connectString).toBe('host.docker.internal:1521/ORCL');
+    expect(c.postgres).toEqual({
+      connectionString: undefined,
+      host: 'localhost',
+      port: 5432,
+      database: 'cifrai',
+      user: 'cifrai_app',
+      password: 'p@ss-secreta',
+      poolMax: 4,
+    });
     expect(c.nodeEnv).toBe('production');
+  });
+
+  it('aceita DATABASE_URL no lugar de PG_PASSWORD e valida o esquema da URL sem vazar o valor', () => {
+    const rest = { SESSION_SECRET: valid.SESSION_SECRET };
+    const url = 'postgres://cifrai_app:segredo-na-url@db:5432/cifrai';
+    expect(loadConfig({ ...rest, DATABASE_URL: url }).postgres.connectionString).toBe(url);
+    try {
+      loadConfig({ ...rest, DATABASE_URL: 'mysql://u:segredo-na-url@h/x' });
+      expect.unreachable();
+    } catch (e) {
+      expect((e as ConfigError).message).toContain('DATABASE_URL');
+      expect((e as ConfigError).message).not.toContain('segredo-na-url');
+    }
+  });
+
+  it('PG_* e PG_POOL_MAX configuraveis; pool fora da faixa recusado', () => {
+    const c = loadConfig({
+      ...valid,
+      PG_HOST: 'postgres',
+      PG_PORT: '55435',
+      PG_DATABASE: 'x',
+      PG_USER: 'u',
+      PG_POOL_MAX: '8',
+    });
+    expect(c.postgres).toMatchObject({
+      host: 'postgres',
+      port: 55435,
+      database: 'x',
+      user: 'u',
+      poolMax: 8,
+    });
+    expect(() => loadConfig({ ...valid, PG_POOL_MAX: '0' })).toThrow(ConfigError);
   });
 
   it('limites antiabuso do sync: padroes 500 eventos/dia e 3 claims; configuraveis; invalidos recusados', () => {
@@ -38,7 +76,6 @@ describe('loadConfig', () => {
     expect(c.sessionSecret).toBe(valid.SESSION_SECRET);
     expect(c.trustProxy).toEqual(['172.18.0.0/16', '10.0.0.5']);
     expect(c.allowedOrigins).toEqual(['https://a.test', 'https://b.test']);
-    expect(c.oracle.schema).toBe('CIFRAI_MIG');
     expect(loadConfig(valid).trustProxy).toBe(false);
   });
 
@@ -70,9 +107,9 @@ describe('loadConfig', () => {
   });
 
   it('trata string vazia como ausente', () => {
-    const c = loadConfig({ ...valid, API_PORT: '', ORACLE_USER: '' });
+    const c = loadConfig({ ...valid, API_PORT: '', PG_USER: '' });
     expect(c.port).toBe(3000);
-    expect(c.oracle.user).toBe('CIFRAI_APP');
+    expect(c.postgres.user).toBe('cifrai_app');
   });
 
   it('falha rapido quando faltam variaveis obrigatorias', () => {
@@ -81,8 +118,7 @@ describe('loadConfig', () => {
       loadConfig({});
     } catch (e) {
       const msg = (e as ConfigError).message;
-      expect(msg).toContain('ORACLE_SERVICE');
-      expect(msg).toContain('ORACLE_PASSWORD');
+      expect(msg).toContain('PG_PASSWORD');
       expect(msg).toContain('SESSION_SECRET');
     }
   });

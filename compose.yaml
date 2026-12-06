@@ -1,4 +1,4 @@
-# Base. Oracle NAO faz parte do compose (roda no host/VM). Servico migrate: F0-05.
+# Base. Banco: PostgreSQL em container (ADR-0005). Servico migrate: Flyway run-once.
 name: cifrai
 
 x-logging: &logging
@@ -6,6 +6,35 @@ x-logging: &logging
   options: { max-size: '10m', max-file: '3' }
 
 services:
+  # PostgreSQL (ADR-0005). Papeis/schema criados por infra/postgres/init/01-roles.sh (so em volume vazio).
+  postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_USER: cifrai_admin
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      PG_MIG_PASSWORD: ${PG_MIG_PASSWORD:-}
+      PG_APP_PASSWORD: ${PG_APP_PASSWORD:-}
+      # production: o init recusa senhas CHANGE_ME*/dev_* (ver infra/postgres/init/01-roles.sh)
+      INIT_ENV: ${INIT_ENV:-}
+      POSTGRES_INITDB_ARGS: '--locale-provider=builtin --builtin-locale=C.UTF-8 --encoding=UTF8'
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    shm_size: 128mb
+    healthcheck:
+      # -h 127.0.0.1 (TCP): o servidor temporario do initdb so escuta em socket, entao nao fica healthy cedo demais.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U cifrai_admin -d postgres']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    mem_limit: 512m
+    cpus: 1.0
+    restart: unless-stopped
+    logging: *logging
+    networks: [internal]
+
   api:
     image: cifrai-api:${IMAGE_TAG:-local}
     build:
@@ -15,18 +44,18 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       API_PORT: '3000'
-      ORACLE_HOST: ${ORACLE_HOST:-host.docker.internal}
-      ORACLE_PORT: ${ORACLE_PORT:-1521}
-      ORACLE_SERVICE: ${ORACLE_SERVICE:?defina ORACLE_SERVICE no .env}
-      ORACLE_USER: ${ORACLE_USER:-CIFRAI_APP}
-      ORACLE_PASSWORD: ${ORACLE_PASSWORD:?defina ORACLE_PASSWORD no .env}
+      PG_HOST: postgres
+      PG_PORT: '5432'
+      PG_DATABASE: cifrai
+      PG_USER: cifrai_app
+      PG_PASSWORD: ${PG_APP_PASSWORD:?defina PG_APP_PASSWORD no .env}
       SESSION_SECRET: ${SESSION_SECRET:?defina SESSION_SECRET no .env}
       # Confia no X-Forwarded-For so do Caddy (IP fixo na rede interna, ver networks.internal).
       TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}
       CONTENT_DIR: /app/content/units
-    extra_hosts:
-      - 'host.docker.internal:host-gateway'
+    depends_on:
+      postgres: { condition: service_healthy }
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1']
       interval: 10s
@@ -66,6 +95,7 @@ services:
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
       DEFAULT_SNI: ${DEFAULT_SNI:-localhost}
+      TRUSTED_EDGE_PROXIES: ${TRUSTED_EDGE_PROXIES:-192.168.20.203/32}
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config
     ports:
@@ -99,15 +129,15 @@ services:
     user: '1000:1000'
     command: ['migrate']
     environment:
-      FLYWAY_URL: jdbc:oracle:thin:@//${ORACLE_HOST:-host.docker.internal}:${ORACLE_PORT:-1521}/${ORACLE_SERVICE:?defina ORACLE_SERVICE no .env}
-      FLYWAY_USER: ${ORACLE_MIG_USER:-CIFRAI_MIG}
-      FLYWAY_PASSWORD: ${ORACLE_MIG_PASSWORD:?defina ORACLE_MIG_PASSWORD no .env}
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/cifrai
+      FLYWAY_USER: cifrai_mig
+      FLYWAY_PASSWORD: ${PG_MIG_PASSWORD:?defina PG_MIG_PASSWORD no .env}
       FLYWAY_LOCATIONS: filesystem:/flyway/sql
-      FLYWAY_CONNECT_RETRIES: '3'
+      FLYWAY_CONNECT_RETRIES: '10'
     volumes:
       - ./db/migrations:/flyway/sql:ro
-    extra_hosts:
-      - 'host.docker.internal:host-gateway'
+    depends_on:
+      postgres: { condition: service_healthy }
     mem_limit: 512m
     cpus: 1.0
     logging: *logging
@@ -120,5 +150,6 @@ networks:
         - subnet: 172.31.250.0/24
 
 volumes:
+  pg_data:
   caddy_data:
   caddy_config:

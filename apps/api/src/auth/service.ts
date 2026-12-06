@@ -111,7 +111,9 @@ export class AuthService {
         id: userId,
         email: req.email,
         passwordHash,
+        googleSub: null,
         displayName: req.displayName ?? null,
+        birthDate: null,
         timezone: req.timezone,
         locale: DEFAULT_USER_LOCALE,
         leftHanded: false,
@@ -128,7 +130,7 @@ export class AuthService {
     const req = { ...input, password: input.password.normalize('NFC') };
     const user = await this.deps.store.findUserByEmail(req.email);
     // Mesma resposta e mesmo custo de CPU para e-mail inexistente e senha errada.
-    const ok = user
+    const ok = user?.passwordHash
       ? await this.deps.hasher.verify(user.passwordHash, req.password)
       : (await this.deps.hasher.verifyDummy(req.password), false);
     if (!user || !ok) {

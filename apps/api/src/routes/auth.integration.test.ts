@@ -1,11 +1,10 @@
-// Integracao real contra o Oracle de dev (F1-06). Roda so com RUN_DB_TESTS=1 (ver docs/validacao.md):
-//   docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps -e RUN_DB_TESTS=1 api \
-//     pnpm exec vitest run src/routes/auth.integration.test.ts
+// Integracao real contra o PostgreSQL (F1-06, ADR-0005). Roda so com RUN_DB_TESTS=1 (ver docs/validacao.md):
+//   RUN_DB_TESTS=1 PG_HOST=... PG_PORT=... PG_PASSWORD=... pnpm --filter api exec vitest run src/routes/auth.integration.test.ts
 // Usa apenas usuarios f1-06-*@example.invalid e os remove (ON DELETE CASCADE) antes e depois.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
-import { createOracleDatabase, type Database } from '../db/oracle.js';
+import { createPostgresDatabase, type Database } from '../db/postgres.js';
 import {
   collectingStream,
   defineAuthHttpSuite,
@@ -17,30 +16,28 @@ import { LOOSE_LIMITS } from '../test-support/auth-http-suite.js';
 const enabled = process.env.RUN_DB_TESTS === '1';
 const PATTERN = 'f1-06-%@example.invalid';
 
-describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
+describe.skipIf(!enabled)('rotas /v1/auth (PostgreSQL real)', () => {
   let db: Database;
   let config: ReturnType<typeof loadConfig>;
 
   const purge = () =>
     db.withTransaction(async (conn) => {
-      await conn.execute(`DELETE FROM USERS WHERE EMAIL LIKE :p`, { p: PATTERN });
+      await conn.query(`DELETE FROM users WHERE email LIKE $1`, [PATTERN]);
     });
-  const count = (sql: string, binds: Record<string, unknown> = {}) =>
+  const count = (sql: string, binds: unknown[] = []) =>
     db.withConnection(async (conn) => {
-      const r = await conn.execute<{ N: number }>(sql, binds as never);
-      return r.rows![0]!.N;
+      const r = await conn.query<{ n: number }>(sql, binds);
+      return r.rows[0]!.n;
     });
 
   beforeAll(async () => {
     config = loadConfig(process.env);
-    db = await createOracleDatabase(config.oracle);
+    db = createPostgresDatabase(config.postgres);
     await purge();
   });
   afterAll(async () => {
     await purge();
-    expect(await count(`SELECT COUNT(1) AS N FROM USERS WHERE EMAIL LIKE :p`, { p: PATTERN })).toBe(
-      0,
-    );
+    expect(await count(`SELECT count(*) AS n FROM users WHERE email LIKE $1`, [PATTERN])).toBe(0);
     await db.close();
   });
 
@@ -74,42 +71,42 @@ describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
       expect(res.statusCode).toBe(201);
       const token = res.json().sessionToken as string;
       const user = await db.withConnection(async (conn) => {
-        const r = await conn.execute<{ H: string; TZ: string; GOAL: number; STATE: number }>(
-          `SELECT u.PASSWORD_HASH AS H, u.TIMEZONE AS TZ, p.DAILY_GOAL_XP AS GOAL, p.STATE_VERSION AS STATE
-             FROM USERS u JOIN USER_PROGRESS_STATE p ON p.USER_ID = u.ID WHERE u.EMAIL = :e`,
-          { e: email },
+        const r = await conn.query<{ h: string; tz: string; goal: number; state: number }>(
+          `SELECT u.password_hash AS h, u.timezone AS tz, p.daily_goal_xp AS goal, p.state_version AS state
+             FROM users u JOIN user_progress_state p ON p.user_id = u.id WHERE u.email = $1`,
+          [email],
         );
-        return r.rows![0]!;
+        return r.rows[0]!;
       });
-      expect(user.H).toMatch(/^\$argon2id\$/);
-      expect(user.H).not.toContain(PASSWORD);
-      expect(user.TZ).toBe('America/Sao_Paulo');
-      expect(user.GOAL).toBe(20);
-      expect(user.STATE).toBe(0);
+      expect(user.h).toMatch(/^\$argon2id\$/);
+      expect(user.h).not.toContain(PASSWORD);
+      expect(user.tz).toBe('America/Sao_Paulo');
+      expect(user.goal).toBe(20);
+      expect(user.state).toBe(0);
 
       const sess = await db.withConnection(async (conn) => {
-        const r = await conn.execute<{
-          KIND: string;
-          LEN: number;
-          SAME: number;
-          EXP: Date;
-          CRE: Date;
+        const r = await conn.query<{
+          kind: string;
+          len: number;
+          same: boolean;
+          exp: Date;
+          cre: Date;
         }>(
-          `SELECT s.CLIENT_KIND AS KIND, UTL_RAW.LENGTH(s.TOKEN_HASH) AS LEN,
-                  CASE WHEN UTL_RAW.CAST_TO_VARCHAR2(s.TOKEN_HASH) = :t THEN 1 ELSE 0 END AS SAME,
-                  s.EXPIRES_AT AS EXP, s.CREATED_AT AS CRE
-             FROM SESSIONS s JOIN USERS u ON u.ID = s.USER_ID WHERE u.EMAIL = :e`,
-          { e: email, t: token },
+          `SELECT s.client_kind AS kind, octet_length(s.token_hash) AS len,
+                  s.token_hash = convert_to($2, 'UTF8') AS same,
+                  s.expires_at AS exp, s.created_at AS cre
+             FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = $1`,
+          [email, token],
         );
-        return r.rows![0]!;
+        return r.rows[0]!;
       });
-      expect(sess.KIND).toBe('native');
-      expect(sess.LEN).toBe(32);
-      expect(sess.SAME).toBe(0);
-      // ida e volta de TIMESTAMP WITH TIME ZONE preserva o instante (UTC): validade ~14 dias a frente
-      const days = (sess.EXP.getTime() - sess.CRE.getTime()) / 86_400_000;
+      expect(sess.kind).toBe('native');
+      expect(sess.len).toBe(32);
+      expect(sess.same).toBe(false);
+      // ida e volta de timestamptz preserva o instante (UTC): validade ~14 dias a frente
+      const days = (sess.exp.getTime() - sess.cre.getTime()) / 86_400_000;
       expect(days).toBeCloseTo(14, 3);
-      expect(Math.abs(Date.now() - sess.CRE.getTime())).toBeLessThan(60_000);
+      expect(Math.abs(Date.now() - sess.cre.getTime())).toBeLessThan(60_000);
     });
 
     it('e-mail repetido nao deixa sessao nem estado orfaos (transacao unica)', async () => {
@@ -117,7 +114,12 @@ describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
       const email = newEmail();
       const body = { email, password: PASSWORD };
       await app.inject({ method: 'POST', url: '/v1/auth/register', headers, payload: body });
-      const before = await count(`SELECT COUNT(1) AS N FROM SESSIONS`);
+      const sessionsOfEmail = () =>
+        count(
+          `SELECT count(*) AS n FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = $1`,
+          [email],
+        );
+      expect(await sessionsOfEmail()).toBe(1);
       const dup = await app.inject({
         method: 'POST',
         url: '/v1/auth/register',
@@ -125,13 +127,43 @@ describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
         payload: body,
       });
       expect(dup.statusCode).toBe(409);
-      expect(await count(`SELECT COUNT(1) AS N FROM SESSIONS`)).toBe(before);
+      expect(dup.json().error.code).toBe('EMAIL_TAKEN');
+      expect(await sessionsOfEmail()).toBe(1);
       expect(
         await count(
-          `SELECT COUNT(1) AS N FROM USER_PROGRESS_STATE p JOIN USERS u ON u.ID = p.USER_ID WHERE u.EMAIL = :e`,
-          { e: email },
+          `SELECT count(*) AS n FROM user_progress_state p JOIN users u ON u.id = p.user_id WHERE u.email = $1`,
+          [email],
         ),
       ).toBe(1);
+    });
+
+    it('cadastros simultaneos do mesmo e-mail: um 201 e os demais 409, nunca 500', async () => {
+      const { app } = await make();
+      const email = newEmail();
+      const results = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          app.inject({
+            method: 'POST',
+            url: '/v1/auth/register',
+            headers,
+            payload: { email, password: PASSWORD },
+          }),
+        ),
+      );
+      expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409, 409, 409]);
+      expect(await count(`SELECT count(*) AS n FROM users WHERE email = $1`, [email])).toBe(1);
+    });
+
+    it('NUL (U+0000) em campo de texto: 400, nunca 500 (o Postgres recusaria com 22021)', async () => {
+      const { app } = await make();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        headers,
+        payload: { email: newEmail(), password: PASSWORD, displayName: 'Ana\u0000Maria' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
     });
 
     it('sessao expirada no banco e rejeitada; login limpa sessoes mortas do usuario', async () => {
@@ -148,10 +180,10 @@ describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
         (await app.inject({ method: 'GET', url: '/v1/auth/me', headers: bearer })).statusCode,
       ).toBe(200);
       await db.withTransaction(async (conn) => {
-        await conn.execute(
-          `UPDATE SESSIONS SET EXPIRES_AT = EXPIRES_AT - INTERVAL '30' DAY
-            WHERE USER_ID = (SELECT ID FROM USERS WHERE EMAIL = :e)`,
-          { e: email },
+        await conn.query(
+          `UPDATE sessions SET expires_at = expires_at - INTERVAL '30 days'
+            WHERE user_id = (SELECT id FROM users WHERE email = $1)`,
+          [email],
         );
       });
       expect(
@@ -159,8 +191,8 @@ describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
       ).toBe(401);
       const sessionsOf = () =>
         count(
-          `SELECT COUNT(1) AS N FROM SESSIONS s JOIN USERS u ON u.ID = s.USER_ID WHERE u.EMAIL = :e`,
-          { e: email },
+          `SELECT count(*) AS n FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = $1`,
+          [email],
         );
       expect(await sessionsOf()).toBe(1);
       const login = await app.inject({
@@ -173,7 +205,26 @@ describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
       expect(await sessionsOf()).toBe(1);
     });
 
-    it('logout marca REVOKED_AT e o token deixa de valer', async () => {
+    it('conta so-Google (sem senha): login por senha falha com a mesma resposta de credencial invalida', async () => {
+      const { app } = await make();
+      const email = newEmail();
+      await db.withTransaction(async (conn) => {
+        await conn.query(
+          `INSERT INTO users (email, google_sub, birth_date) VALUES ($1, $2, '2010-05-20')`,
+          [email, `sub-${email}`],
+        );
+      });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        headers,
+        payload: { email, password: PASSWORD },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json().error.code).toBe('INVALID_CREDENTIALS');
+    });
+
+    it('logout marca revoked_at e o token deixa de valer', async () => {
       const { app } = await make();
       const email = newEmail();
       const reg = await app.inject({
@@ -186,9 +237,9 @@ describe.skipIf(!enabled)('rotas /v1/auth (Oracle real)', () => {
       await app.inject({ method: 'POST', url: '/v1/auth/logout', headers: bearer });
       expect(
         await count(
-          `SELECT COUNT(1) AS N FROM SESSIONS s JOIN USERS u ON u.ID = s.USER_ID
-            WHERE u.EMAIL = :e AND s.REVOKED_AT IS NOT NULL`,
-          { e: email },
+          `SELECT count(*) AS n FROM sessions s JOIN users u ON u.id = s.user_id
+            WHERE u.email = $1 AND s.revoked_at IS NOT NULL`,
+          [email],
         ),
       ).toBe(1);
       expect(

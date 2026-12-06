@@ -17,7 +17,7 @@ describe('RegisterRequestSchema', () => {
     expect(r.displayName).toBeUndefined();
   });
 
-  it('displayName vazio vira ausente (Oracle: string vazia = NULL)', () => {
+  it('displayName vazio vira ausente (string vazia não é persistida como NULL)', () => {
     expect(
       RegisterRequestSchema.parse({ ...base, displayName: '   ' }).displayName,
     ).toBeUndefined();

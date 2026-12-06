@@ -2,8 +2,8 @@
 #
 # O que roda no CI:  format:check, lint, typecheck, test, content:validate, web build,
 #                    docker build dev e prod (via compose) e, no job `images`, build/publicacao das imagens prod.
-# O que NAO roda:    `--stack` (sobe o stack) e `--db` (Flyway/Oracle). O runner nao tem Oracle nem .env real;
-#                    essas validacoes continuam locais/na VM (veja docs/validacao.md, secao "CI").
+# Job `db`:         `pnpm validate --db` (Postgres efemero via compose: Flyway, privilegios, integracao da API).
+# O que NAO roda:    `--stack` (sobe o stack inteiro com TLS); continua local/na VM (veja docs/validacao.md, secao "CI").
 name: CI
 
 on:
@@ -74,18 +74,60 @@ jobs:
       - name: Instalar dependencias
         run: pnpm install --frozen-lockfile
 
-      # .env efemero SO com valores dummy (copia do .env.example): o compose exige ORACLE_* ate para `build`.
+      # .env efemero SO com valores dummy (copia do .env.example): o compose exige PG_*_PASSWORD e SESSION_SECRET ate para `build`.
       # Nenhum segredo real nem secret do repositorio; o arquivo morre com o runner.
       - name: Criar .env efemero (dummy)
         run: cp .env.example .env
 
-      # Sem --stack e sem --db: nao ha Oracle no runner e o stack nao e subido no CI.
+      # Sem --stack nem --db: o banco e testado no job `db`; o stack inteiro nao sobe no CI.
       - name: pnpm validate
         run: pnpm validate
 
+  db:
+    name: db (Postgres 17 + Flyway + integracao da API)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Instalar pnpm 12.21.0 via corepack 0.36.0
+        run: |
+          npm i -g corepack@0.36.0
+          corepack enable
+          corepack prepare pnpm@12.21.0 --activate
+          pnpm --version
+
+      - name: Localizar o pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      # .env efemero dummy (o compose exige variaveis ate para `build`). As senhas e o SESSION_SECRET reais do teste
+      # sao gerados por execucao em validate.sh (Postgres efemero do compose, projeto cifrai-dbtest, sem porta publicada);
+      # as imagens fixas postgres:17.12-alpine e flyway 13.12.2 vem do compose, as mesmas do dev/prod.
+      - name: Criar .env efemero (dummy)
+        run: cp .env.example .env
+
+      - name: pnpm validate --db
+        run: pnpm validate --db
+
   images:
     name: images (${{ matrix.service }})
-    needs: validate
+    needs: [validate, db]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # packages: write so existe aqui porque a publicacao acontece neste mesmo job (build uma vez, publica a

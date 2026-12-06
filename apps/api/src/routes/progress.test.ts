@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildApp } from '../app.js';
 import { createArgon2Hasher } from '../auth/password.js';
 import { AuthService } from '../auth/service.js';
-import type { Database } from '../db/oracle.js';
+import type { Database } from '../db/postgres.js';
 import { collectingStream, PASSWORD } from '../test-support/auth-http-suite.js';
 import { createMemoryAuthStore } from '../test-support/memory-auth-store.js';
 import { createMemoryProgressStore } from '../test-support/memory-progress-store.js';
@@ -51,9 +51,9 @@ describe('rotas /v1/sync, /v1/progress e /v1/curriculum (store em memoria)', () 
   });
 });
 
-describe('falhas do Oracle no sync viram erro de dominio (F1-22)', () => {
-  const ora = (errorNum: number, message: string) =>
-    Object.assign(new Error(message), { errorNum });
+describe('falhas do banco no sync viram erro de dominio (F1-22)', () => {
+  const pgErr = (code: string, message: string, constraint?: string) =>
+    Object.assign(new Error(message), { code, ...(constraint ? { constraint } : {}) });
 
   async function appFailingWith(error: Error) {
     const log = collectingStream();
@@ -99,24 +99,48 @@ describe('falhas do Oracle no sync viram erro de dominio (F1-22)', () => {
     return { app, sync, logs: log.text };
   }
 
-  it('ORA-00060 (deadlock): 503 com Retry-After e corpo padrao, sem vazar SQL nem recurso', async () => {
-    const { app, sync, logs } = await appFailingWith(
-      ora(60, 'ORA-00060: deadlock detected while waiting for resource'),
-    );
-    const res = await sync();
-    expect(res.statusCode).toBe(503);
-    expect(res.headers['retry-after']).toBe('1');
-    expect(res.json()).toEqual({
-      error: { code: 'DB_BUSY', message: 'Servico ocupado. Tente novamente em instantes.' },
-    });
-    expect(res.body).not.toMatch(/ORA|deadlock|resource/i);
-    expect(logs()).toMatch(/database unavailable/);
-    await app.close();
+  it.each([
+    ['40P01', 'deadlock detected: Process 1 waits for ShareLock on transaction'],
+    ['40001', 'could not serialize access due to concurrent update'],
+    ['55P03', 'canceling statement due to lock timeout'],
+    ['57014', 'canceling statement due to statement timeout'],
+  ])(
+    '%s: 503 DB_BUSY com Retry-After e corpo padrao, sem vazar SQL nem recurso',
+    async (code, msg) => {
+      const { app, sync, logs } = await appFailingWith(pgErr(code, msg));
+      const res = await sync();
+      expect(res.statusCode).toBe(503);
+      expect(res.headers['retry-after']).toBe('1');
+      expect(res.json()).toEqual({
+        error: { code: 'DB_BUSY', message: 'Servico ocupado. Tente novamente em instantes.' },
+      });
+      expect(res.body).not.toMatch(/deadlock|ShareLock|serialize|timeout|transaction/i);
+      expect(logs()).toMatch(/database unavailable/);
+      await app.close();
+    },
+  );
+
+  it('banco fora (ECONNREFUSED / pool esgotado): 503 DB_UNAVAILABLE sem Retry-After', async () => {
+    for (const err of [
+      pgErr('ECONNREFUSED', 'connect ECONNREFUSED 172.31.0.5:5432'),
+      new Error('timeout exceeded when trying to connect'),
+    ]) {
+      const { app, sync } = await appFailingWith(err);
+      const res = await sync();
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.code).toBe('DB_UNAVAILABLE');
+      expect(res.body).not.toMatch(/172\.31|ECONNREFUSED|timeout/i);
+      await app.close();
+    }
   });
 
-  it('ORA-00001 de outra constraint no meio do sync: 500 generico, sem Retry-After e sem vazar a constraint', async () => {
+  it('23505 de outra constraint no meio do sync: 500 generico, sem Retry-After e sem vazar a constraint', async () => {
     const { app, sync } = await appFailingWith(
-      ora(1, 'ORA-00001: unique constraint (CIFRAI_MIG.UQ_PROGRESS_EVENTS_SERVER_SEQ) violated'),
+      pgErr(
+        '23505',
+        'duplicate key value violates unique constraint',
+        'uq_progress_events_server_seq',
+      ),
     );
     const res = await sync();
     expect(res.statusCode).toBe(500);
@@ -124,7 +148,7 @@ describe('falhas do Oracle no sync viram erro de dominio (F1-22)', () => {
     expect(res.json()).toEqual({
       error: { code: 'INTERNAL_ERROR', message: 'Erro interno do servidor.' },
     });
-    expect(res.body).not.toMatch(/ORA|UQ_|constraint/i);
+    expect(res.body).not.toMatch(/uq_|constraint|duplicate/i);
     await app.close();
   });
 });

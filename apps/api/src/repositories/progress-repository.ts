@@ -1,7 +1,4 @@
-import oracledb, { type Connection } from 'oracledb';
-import { hexToUuid, uuidToBuffer } from '../auth/ids.js';
-import { isUniqueViolation, isUniqueViolationMessage } from '../db/errors.js';
-import type { Database } from '../db/oracle.js';
+import type { Database, PoolClient } from '../db/postgres.js';
 import type {
   DailyActivityRow,
   DeviceRow,
@@ -18,640 +15,532 @@ import type {
   StoredReviewEvent,
 } from '../progress/types.js';
 
-const ts = (d: Date) => ({ val: d, type: oracledb.DB_TYPE_TIMESTAMP_TZ });
-const DATE_FMT = `'YYYY-MM-DD'`;
+/** uuid chega do banco em minusculas; o que vem de fora e normalizado antes de comparar ou ordenar. */
+const uuid = (s: string): string => s.toLowerCase();
 
-/** Placeholders `:p0,:p1,...` (nomes gerados aqui; os valores vao sempre como bind). */
-function inList(
-  prefix: string,
-  values: readonly unknown[],
-): { sql: string; binds: Record<string, unknown> } {
-  const binds: Record<string, unknown> = {};
-  const names = values.map((v, i) => {
-    binds[`${prefix}${i}`] = v;
-    return `:${prefix}${i}`;
-  });
-  return { sql: names.join(', '), binds };
-}
-
-const dateList = (dates: readonly string[]) => ({
-  sql: dates.map((_, i) => `TO_DATE(:d${i}, ${DATE_FMT})`).join(', '),
-  binds: inList('d', dates).binds,
-});
+/** Ordem de bytes do `uuid` = ordem lexicografica do texto minusculo; a colacao C.UTF-8 ordena por code point. */
+const byKey = <T>(rows: readonly T[], key: (r: T) => string): T[] => {
+  const last = new Map<string, T>();
+  for (const r of rows) last.set(key(r), r);
+  return [...last.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, r]) => r);
+};
 
 interface StateRow {
-  XP_TOTAL: number;
-  STREAK_CURRENT: number;
-  STREAK_BEST: number;
-  STREAK_LAST_DATE: string | null;
-  DAILY_GOAL_XP: number;
-  RULES_VERSION: number;
-  STATE_VERSION: number;
+  xp_total: number;
+  streak_current: number;
+  streak_best: number;
+  streak_last_date: string | null;
+  daily_goal_xp: number;
+  rules_version: number;
+  state_version: number;
 }
 
-const STATE_COLUMNS = `XP_TOTAL, STREAK_CURRENT, STREAK_BEST, TO_CHAR(STREAK_LAST_DATE, ${DATE_FMT}) AS STREAK_LAST_DATE,
-       DAILY_GOAL_XP, RULES_VERSION, STATE_VERSION`;
+const STATE_COLUMNS = `xp_total, streak_current, streak_best, streak_last_date, daily_goal_xp, rules_version, state_version`;
 
 const toState = (r: StateRow): ProgressStateRow => ({
-  xpTotal: r.XP_TOTAL,
-  streakCurrent: r.STREAK_CURRENT,
-  streakBest: r.STREAK_BEST,
-  streakLastDate: r.STREAK_LAST_DATE,
-  dailyGoalXp: r.DAILY_GOAL_XP,
-  rulesVersion: r.RULES_VERSION,
-  stateVersion: r.STATE_VERSION,
+  xpTotal: r.xp_total,
+  streakCurrent: r.streak_current,
+  streakBest: r.streak_best,
+  streakLastDate: r.streak_last_date,
+  dailyGoalXp: r.daily_goal_xp,
+  rulesVersion: r.rules_version,
+  stateVersion: r.state_version,
 });
 
 interface ActivityDbRow {
-  D: string;
-  XP: number;
-  LESSONS_COMPLETED: number;
-  GOAL_XP: number;
-  GOAL_MET: number;
-  COUNTS_FOR_STREAK: number;
+  local_date: string;
+  xp: number;
+  lessons_completed: number;
+  goal_xp: number;
+  goal_met: boolean;
+  counts_for_streak: boolean;
 }
 
-const ACTIVITY_COLUMNS = `TO_CHAR(LOCAL_DATE, ${DATE_FMT}) AS D, XP, LESSONS_COMPLETED, GOAL_XP, GOAL_MET, COUNTS_FOR_STREAK`;
+const ACTIVITY_COLUMNS = `local_date, xp, lessons_completed, goal_xp, goal_met, counts_for_streak`;
 
 const toActivity = (r: ActivityDbRow): DailyActivityRow => ({
-  date: r.D,
-  xp: r.XP,
-  lessonsCompleted: r.LESSONS_COMPLETED,
-  goalXp: r.GOAL_XP,
-  goalMet: r.GOAL_MET === 1,
-  countsForStreak: r.COUNTS_FOR_STREAK === 1,
+  date: r.local_date,
+  xp: r.xp,
+  lessonsCompleted: r.lessons_completed,
+  goalXp: r.goal_xp,
+  goalMet: r.goal_met,
+  countsForStreak: r.counts_for_streak,
 });
 
 interface EventDbRow {
-  ID: string;
-  DEVICE_ID: string;
-  CLIENT_SEQ: number;
-  SERVER_SEQ: number;
-  EFFECTIVE_TS: Date;
-  D: string;
-  LATE: number;
-  PAYLOAD: string;
+  id: string;
+  device_id: string;
+  client_seq: number;
+  server_seq: number;
+  effective_ts: Date;
+  local_date: string;
+  late: boolean;
+  payload: string;
 }
 
-const EVENT_COLUMNS = `RAWTOHEX(ID) AS ID, RAWTOHEX(DEVICE_ID) AS DEVICE_ID, CLIENT_SEQ, SERVER_SEQ, EFFECTIVE_TS,
-       TO_CHAR(LOCAL_DATE, ${DATE_FMT}) AS D, LATE, PAYLOAD`;
+const EVENT_COLUMNS = `id, device_id, client_seq, server_seq, effective_ts, local_date, late, payload`;
 
 function toLessonEvent(r: EventDbRow): StoredLessonEvent {
-  const p = JSON.parse(r.PAYLOAD) as {
+  const p = JSON.parse(r.payload) as {
     lessonId: string;
     exercisesTotal: number;
     exercisesCorrect: number;
     durationSeconds: number;
   };
   return {
-    eventId: hexToUuid(r.ID),
+    eventId: r.id,
     lessonId: p.lessonId,
-    late: r.LATE === 1,
+    late: r.late,
     durationSeconds: p.durationSeconds,
-    effectiveTs: r.EFFECTIVE_TS.toISOString(),
-    deviceId: hexToUuid(r.DEVICE_ID),
-    clientSeq: r.CLIENT_SEQ,
-    serverSeq: r.SERVER_SEQ,
-    localDate: r.D,
+    effectiveTs: r.effective_ts.toISOString(),
+    deviceId: r.device_id,
+    clientSeq: r.client_seq,
+    serverSeq: r.server_seq,
+    localDate: r.local_date,
     exercisesTotal: p.exercisesTotal,
     exercisesCorrect: p.exercisesCorrect,
   };
 }
 
-interface CardDbRow {
-  CARD_ID: string;
-  EASINESS: number;
-  INTERVAL_DAYS: number;
-  REPETITIONS: number;
-  DUE_AT: Date;
-  LAST_REVIEWED_AT: Date | null;
+interface LessonDbRow {
+  lesson_id: string;
+  completions: number;
+  best_score: number | null;
+  first_completed_at: Date | null;
+  last_completed_at: Date | null;
 }
 
-const CARD_COLUMNS = `CARD_ID, EASINESS, INTERVAL_DAYS, REPETITIONS, DUE_AT, LAST_REVIEWED_AT`;
+const LESSON_COLUMNS = `lesson_id, completions, best_score, first_completed_at, last_completed_at`;
 
-const toCard = (r: CardDbRow): ReviewCardRow => ({
-  cardId: r.CARD_ID,
-  easiness: r.EASINESS,
-  intervalDays: r.INTERVAL_DAYS,
-  repetitions: r.REPETITIONS,
-  dueAt: r.DUE_AT,
-  lastReviewedAt: r.LAST_REVIEWED_AT,
+const toLesson = (r: LessonDbRow): LessonProgressRow => ({
+  lessonId: r.lesson_id,
+  completions: r.completions,
+  bestScore: r.best_score,
+  firstCompletedAt: r.first_completed_at,
+  lastCompletedAt: r.last_completed_at,
 });
 
-const MAX_PAYLOAD_BYTES = 4000;
-
-interface BatchErrorLike {
-  errorNum?: number | undefined;
-  message?: string | undefined;
-  offset?: number | undefined;
+interface CardDbRow {
+  card_id: string;
+  easiness: number;
+  interval_days: number;
+  repetitions: number;
+  due_at: Date;
+  last_reviewed_at: Date | null;
 }
 
-/**
- * No node-oracledb 6.x thin os itens de `batchErrors` podem vir sem `errorNum` (so `message` e `offset`);
- * o numero sai do texto `ORA-NNNNN`. Corrida na PK (ORA-00001 citando PK_PROGRESS_EVENTS) vira indice
- * duplicado; qualquer outro erro lanca com o codigo real (sem a mensagem, que pode citar dados).
- */
-export function duplicateIndexesFromBatchErrors(errors: readonly BatchErrorLike[]): number[] {
-  const out: number[] = [];
-  for (const e of errors) {
-    const message = e.message ?? '';
-    const num = e.errorNum ?? Number(/^ORA-(\d{5})/.exec(message)?.[1]);
-    if (num === 1 && isUniqueViolationMessage(message, 'PK_PROGRESS_EVENTS')) {
-      if (e.offset === undefined) throw new Error('falha ao gravar evento (offset ausente)');
-      out.push(e.offset);
-    } else {
-      const code = Number.isFinite(num)
-        ? `ORA-${String(num).padStart(5, '0')}`
-        : 'erro desconhecido';
-      throw new Error(`falha ao gravar evento (${code})`);
-    }
-  }
-  return out;
-}
+const CARD_COLUMNS = `card_id, easiness, interval_days, repetitions, due_at, last_reviewed_at`;
 
-function createTx(conn: Connection): ProgressTx {
+const toCard = (r: CardDbRow): ReviewCardRow => ({
+  cardId: r.card_id,
+  easiness: r.easiness,
+  intervalDays: r.interval_days,
+  repetitions: r.repetitions,
+  dueAt: r.due_at,
+  lastReviewedAt: r.last_reviewed_at,
+});
+
+/** Mesmo limite do CHECK (`char_length(payload) <= 4000`): falha com erro claro em vez de 23514 generico. */
+const MAX_PAYLOAD_CHARS = 4000;
+
+function createTx(conn: PoolClient): ProgressTx {
   return {
     async lockState(userId, defaultGoalXp) {
       const select = () =>
-        conn.execute<StateRow>(
-          `SELECT ${STATE_COLUMNS} FROM USER_PROGRESS_STATE WHERE USER_ID = :userId FOR UPDATE`,
-          { userId: uuidToBuffer(userId) },
+        conn.query<StateRow>(
+          `SELECT ${STATE_COLUMNS} FROM user_progress_state WHERE user_id = $1 FOR UPDATE`,
+          [userId],
         );
-      const first = (await select()).rows?.[0];
+      const first = (await select()).rows[0];
       if (first) return toState(first);
-      try {
-        await conn.execute(
-          `INSERT INTO USER_PROGRESS_STATE (USER_ID, DAILY_GOAL_XP) VALUES (:userId, :goal)`,
-          { userId: uuidToBuffer(userId), goal: defaultGoalXp },
-        );
-      } catch (err) {
-        // Corrida com outro sync que criou a linha agora: o SELECT FOR UPDATE espera e a le.
-        if (!isUniqueViolation(err, 'PK_USER_PROGRESS_STATE')) throw err;
-      }
-      const row = (await select()).rows?.[0];
-      if (!row) throw new Error('USER_PROGRESS_STATE ausente apos criacao');
+      // Corrida com outro sync que cria a linha agora: o INSERT espera o outro commit e nao faz nada;
+      // o SELECT FOR UPDATE seguinte le a linha.
+      await conn.query(
+        `INSERT INTO user_progress_state (user_id, daily_goal_xp) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO NOTHING`,
+        [userId, defaultGoalXp],
+      );
+      const row = (await select()).rows[0];
+      if (!row) throw new Error('user_progress_state ausente apos criacao');
       return toState(row);
     },
 
     async findEvents(ids) {
       const out = new Map<string, ExistingEvent>();
       if (ids.length === 0) return out;
-      const { sql, binds } = inList('i', ids.map(uuidToBuffer));
-      const r = await conn.execute<{ ID: string; USER_ID: string; PAYLOAD_HASH: string }>(
-        `SELECT RAWTOHEX(ID) AS ID, RAWTOHEX(USER_ID) AS USER_ID, RAWTOHEX(PAYLOAD_HASH) AS PAYLOAD_HASH
-           FROM PROGRESS_EVENTS WHERE ID IN (${sql})`,
-        binds as never,
+      const r = await conn.query<{ id: string; user_id: string; payload_hash: Buffer }>(
+        `SELECT id, user_id, payload_hash FROM progress_events WHERE id = ANY($1::uuid[])`,
+        [ids.map(uuid)],
       );
-      for (const row of r.rows ?? []) {
-        out.set(hexToUuid(row.ID), {
-          userId: hexToUuid(row.USER_ID),
-          payloadHash: row.PAYLOAD_HASH.toLowerCase(),
-        });
+      for (const row of r.rows) {
+        out.set(row.id, { userId: row.user_id, payloadHash: row.payload_hash.toString('hex') });
       }
       return out;
     },
 
     async findDevice(userId, deviceId): Promise<DeviceRow | null> {
-      const r = await conn.execute<{
-        LAST_EFFECTIVE_TS: Date | null;
-        LAST_CLIENT_SEQ: number | null;
+      const r = await conn.query<{
+        last_effective_ts: Date | null;
+        last_client_seq: number | null;
       }>(
-        `SELECT LAST_EFFECTIVE_TS, LAST_CLIENT_SEQ FROM SYNC_DEVICES WHERE USER_ID = :userId AND DEVICE_ID = :deviceId`,
-        { userId: uuidToBuffer(userId), deviceId: uuidToBuffer(deviceId) },
+        `SELECT last_effective_ts, last_client_seq FROM sync_devices WHERE user_id = $1 AND device_id = $2`,
+        [userId, uuid(deviceId)],
       );
-      const row = r.rows?.[0];
+      const row = r.rows[0];
       return row
-        ? { lastEffectiveTs: row.LAST_EFFECTIVE_TS, lastClientSeq: row.LAST_CLIENT_SEQ }
+        ? { lastEffectiveTs: row.last_effective_ts, lastClientSeq: row.last_client_seq }
         : null;
     },
 
     async findGuestClaim(guestId) {
-      const r = await conn.execute<{ USER_ID: string; CLAIMED_AT: Date }>(
-        `SELECT RAWTOHEX(USER_ID) AS USER_ID, CLAIMED_AT FROM GUEST_CLAIMS WHERE GUEST_ID = :guestId`,
-        { guestId: uuidToBuffer(guestId) },
+      const r = await conn.query<{ user_id: string; claimed_at: Date }>(
+        `SELECT user_id, claimed_at FROM guest_claims WHERE guest_id = $1`,
+        [uuid(guestId)],
       );
-      const row = r.rows?.[0];
-      return row ? { userId: hexToUuid(row.USER_ID), claimedAt: row.CLAIMED_AT } : null;
+      const row = r.rows[0];
+      return row ? { userId: row.user_id, claimedAt: row.claimed_at } : null;
     },
 
     async countGuestClaims(userId) {
-      const r = await conn.execute<{ N: number }>(
-        `SELECT COUNT(1) AS N FROM GUEST_CLAIMS WHERE USER_ID = :userId`,
-        { userId: uuidToBuffer(userId) },
+      const r = await conn.query<{ n: number }>(
+        `SELECT count(*) AS n FROM guest_claims WHERE user_id = $1`,
+        [userId],
       );
-      return r.rows?.[0]?.N ?? 0;
+      return r.rows[0]?.n ?? 0;
     },
 
     async countEventsReceivedSince(userId, since) {
-      const r = await conn.execute<{ N: number }>(
-        `SELECT COUNT(1) AS N FROM PROGRESS_EVENTS WHERE USER_ID = :userId AND RECEIVED_AT >= :since`,
-        { userId: uuidToBuffer(userId), since: ts(since) },
+      const r = await conn.query<{ n: number }>(
+        `SELECT count(*) AS n FROM progress_events WHERE user_id = $1 AND received_at >= $2`,
+        [userId, since],
       );
-      return r.rows?.[0]?.N ?? 0;
+      return r.rows[0]?.n ?? 0;
     },
 
     async insertGuestClaim(guestId, userId, now) {
-      try {
-        await conn.execute(
-          `INSERT INTO GUEST_CLAIMS (GUEST_ID, USER_ID, CLAIMED_AT, EVENT_COUNT) VALUES (:guestId, :userId, :now, 0)`,
-          { guestId: uuidToBuffer(guestId), userId: uuidToBuffer(userId), now: ts(now) },
-        );
-        return true;
-      } catch (err) {
-        if (isUniqueViolation(err, 'PK_GUEST_CLAIMS')) return false;
-        throw err;
-      }
+      const r = await conn.query(
+        `INSERT INTO guest_claims (guest_id, user_id, claimed_at, event_count) VALUES ($1, $2, $3, 0)
+         ON CONFLICT (guest_id) DO NOTHING`,
+        [uuid(guestId), userId, now],
+      );
+      return r.rowCount === 1;
     },
 
     async addGuestClaimCount(guestId, count) {
-      await conn.execute(
-        `UPDATE GUEST_CLAIMS SET EVENT_COUNT = EVENT_COUNT + :n WHERE GUEST_ID = :guestId`,
-        { n: count, guestId: uuidToBuffer(guestId) },
+      await conn.query(
+        `UPDATE guest_claims SET event_count = event_count + $1 WHERE guest_id = $2`,
+        [count, uuid(guestId)],
       );
     },
 
     async insertEvents(rows: NewEventRow[]) {
       const duplicateIndexes: number[] = [];
       if (rows.length === 0) return { duplicateIndexes };
-      const result = await conn.executeMany(
-        `INSERT INTO PROGRESS_EVENTS (ID, USER_ID, DEVICE_ID, CLIENT_SEQ, EVENT_TYPE, SCHEMA_VERSION, CONTENT_VERSION,
-                SUBJECT_KEY, PAYLOAD, PAYLOAD_HASH, CLIENT_TS, EFFECTIVE_TS, RECEIVED_AT, CLIENT_TZ, LOCAL_DATE, LATE, GUEST_ID)
-         VALUES (:id, :userId, :deviceId, :clientSeq, :type, :schemaVersion, :contentVersion,
-                :subjectKey, :payload, :payloadHash, :clientTs, :effectiveTs, :receivedAt, :clientTz,
-                TO_DATE(:localDate, ${DATE_FMT}), :late, :guestId)`,
-        rows.map((r) => {
-          if (Buffer.byteLength(r.payloadJson, 'utf8') > MAX_PAYLOAD_BYTES) {
-            throw new Error('payload acima do limite da coluna');
-          }
-          return {
-            id: uuidToBuffer(r.id),
-            userId: uuidToBuffer(r.userId),
-            deviceId: uuidToBuffer(r.deviceId),
-            clientSeq: r.clientSeq,
-            type: r.type,
-            schemaVersion: r.schemaVersion,
-            contentVersion: r.contentVersion,
-            subjectKey: r.subjectKey,
-            payload: r.payloadJson,
-            payloadHash: Buffer.from(r.payloadHash, 'hex'),
-            clientTs: r.clientTs,
-            effectiveTs: r.effectiveTs,
-            receivedAt: r.receivedAt,
-            clientTz: r.clientTz,
-            localDate: r.localDate,
-            late: r.late ? 1 : 0,
-            guestId: r.guestId === null ? null : uuidToBuffer(r.guestId),
-          };
-        }),
-        {
-          batchErrors: true,
-          bindDefs: {
-            id: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
-            userId: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
-            deviceId: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
-            clientSeq: { type: oracledb.NUMBER },
-            type: { type: oracledb.STRING, maxSize: 64 },
-            schemaVersion: { type: oracledb.NUMBER },
-            contentVersion: { type: oracledb.STRING, maxSize: 64 },
-            subjectKey: { type: oracledb.STRING, maxSize: 64 },
-            payload: { type: oracledb.STRING, maxSize: MAX_PAYLOAD_BYTES },
-            payloadHash: { type: oracledb.DB_TYPE_RAW, maxSize: 32 },
-            clientTs: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
-            effectiveTs: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
-            receivedAt: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
-            clientTz: { type: oracledb.STRING, maxSize: 64 },
-            localDate: { type: oracledb.STRING, maxSize: 10 },
-            late: { type: oracledb.NUMBER },
-            guestId: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
-          },
-        },
+      for (const r of rows) {
+        if ([...r.payloadJson].length > MAX_PAYLOAD_CHARS) {
+          throw new Error('payload acima do limite da coluna');
+        }
+      }
+      // Uma unica instrucao; `WITH ORDINALITY ... ORDER BY` fixa a ordem de insercao (e do server_seq) na
+      // ordem recebida. Id existente (do mesmo ou de outro usuario) nao insere nem altera o dono.
+      const result = await conn.query<{ id: string }>(
+        `INSERT INTO progress_events (id, user_id, device_id, client_seq, event_type, schema_version,
+                content_version, subject_key, payload, payload_hash, client_ts, effective_ts, received_at,
+                client_tz, local_date, late, guest_id)
+         SELECT t.id, t.user_id, t.device_id, t.client_seq, t.event_type, t.schema_version, t.content_version,
+                t.subject_key, t.payload, decode(t.payload_hash, 'hex'), t.client_ts, t.effective_ts,
+                t.received_at, t.client_tz, t.local_date, t.late, t.guest_id
+           FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[], $5::text[], $6::int[], $7::text[],
+                       $8::text[], $9::text[], $10::text[], $11::timestamptz[], $12::timestamptz[],
+                       $13::timestamptz[], $14::text[], $15::date[], $16::boolean[], $17::uuid[])
+                WITH ORDINALITY AS t(id, user_id, device_id, client_seq, event_type, schema_version,
+                       content_version, subject_key, payload, payload_hash, client_ts, effective_ts,
+                       received_at, client_tz, local_date, late, guest_id, ord)
+          ORDER BY t.ord
+         ON CONFLICT (id) DO NOTHING
+         RETURNING id`,
+        [
+          rows.map((r) => uuid(r.id)),
+          rows.map((r) => uuid(r.userId)),
+          rows.map((r) => uuid(r.deviceId)),
+          rows.map((r) => r.clientSeq),
+          rows.map((r) => r.type),
+          rows.map((r) => r.schemaVersion),
+          rows.map((r) => r.contentVersion),
+          rows.map((r) => r.subjectKey),
+          rows.map((r) => r.payloadJson),
+          rows.map((r) => r.payloadHash),
+          rows.map((r) => r.clientTs),
+          rows.map((r) => r.effectiveTs),
+          rows.map((r) => r.receivedAt),
+          rows.map((r) => r.clientTz),
+          rows.map((r) => r.localDate),
+          rows.map((r) => r.late),
+          rows.map((r) => (r.guestId === null ? null : uuid(r.guestId))),
+        ],
       );
-      duplicateIndexes.push(...duplicateIndexesFromBatchErrors(result.batchErrors ?? []));
+      const inserted = new Set(result.rows.map((r) => r.id));
+      rows.forEach((r, i) => {
+        if (!inserted.has(uuid(r.id))) duplicateIndexes.push(i);
+      });
       return { duplicateIndexes };
     },
 
     async lessonEventsForDays(userId, dates) {
       if (dates.length === 0) return [];
-      const d = dateList(dates);
-      const r = await conn.execute<EventDbRow>(
-        `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
-          WHERE USER_ID = :userId AND EVENT_TYPE = 'lesson.completed' AND LOCAL_DATE IN (${d.sql})`,
-        { userId: uuidToBuffer(userId), ...d.binds } as never,
+      const r = await conn.query<EventDbRow>(
+        `SELECT ${EVENT_COLUMNS} FROM progress_events
+          WHERE user_id = $1 AND event_type = 'lesson.completed' AND local_date = ANY($2::date[])`,
+        [userId, dates],
       );
-      return (r.rows ?? []).map(toLessonEvent);
+      return r.rows.map(toLessonEvent);
     },
 
     async lessonProgress(userId, lessonIds) {
       if (lessonIds.length === 0) return [];
-      const { sql, binds } = inList('k', lessonIds);
-      const r = await conn.execute<{
-        LESSON_ID: string;
-        COMPLETIONS: number;
-        BEST_SCORE: number | null;
-        FIRST_COMPLETED_AT: Date | null;
-        LAST_COMPLETED_AT: Date | null;
-      }>(
-        `SELECT LESSON_ID, COMPLETIONS, BEST_SCORE, FIRST_COMPLETED_AT, LAST_COMPLETED_AT
-           FROM LESSON_PROGRESS WHERE USER_ID = :userId AND LESSON_ID IN (${sql})`,
-        { userId: uuidToBuffer(userId), ...binds } as never,
+      const r = await conn.query<LessonDbRow>(
+        `SELECT ${LESSON_COLUMNS} FROM lesson_progress WHERE user_id = $1 AND lesson_id = ANY($2::text[])`,
+        [userId, lessonIds],
       );
-      return (r.rows ?? []).map((row): LessonProgressRow => ({
-        lessonId: row.LESSON_ID,
-        completions: row.COMPLETIONS,
-        bestScore: row.BEST_SCORE,
-        firstCompletedAt: row.FIRST_COMPLETED_AT,
-        lastCompletedAt: row.LAST_COMPLETED_AT,
-      }));
+      return r.rows.map(toLesson);
     },
 
     async reviewCards(userId, cardIds) {
       if (cardIds.length === 0) return [];
-      const { sql, binds } = inList('k', cardIds);
-      const r = await conn.execute<CardDbRow>(
-        `SELECT ${CARD_COLUMNS} FROM REVIEW_CARDS WHERE USER_ID = :userId AND CARD_ID IN (${sql})`,
-        { userId: uuidToBuffer(userId), ...binds } as never,
+      const r = await conn.query<CardDbRow>(
+        `SELECT ${CARD_COLUMNS} FROM review_cards WHERE user_id = $1 AND card_id = ANY($2::text[])`,
+        [userId, cardIds],
       );
-      return (r.rows ?? []).map(toCard);
+      return r.rows.map(toCard);
     },
 
     async reviewEventsForCards(userId, cardIds): Promise<StoredReviewEvent[]> {
       if (cardIds.length === 0) return [];
-      const { sql, binds } = inList('k', cardIds);
-      // Usa IX_PROGRESS_EVENTS_USER_SUBJ (USER_ID, SUBJECT_KEY, EFFECTIVE_TS): so os cartoes pedidos.
-      const r = await conn.execute<EventDbRow>(
-        `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
-          WHERE USER_ID = :userId AND SUBJECT_KEY IN (${sql}) AND EVENT_TYPE = 'review.graded'`,
-        { userId: uuidToBuffer(userId), ...binds } as never,
+      // Usa ix_progress_events_user_subj (user_id, subject_key, effective_ts): so os cartoes pedidos.
+      const r = await conn.query<EventDbRow>(
+        `SELECT ${EVENT_COLUMNS} FROM progress_events
+          WHERE user_id = $1 AND subject_key = ANY($2::text[]) AND event_type = 'review.graded'`,
+        [userId, cardIds],
       );
-      return (r.rows ?? []).map((row) => ({
-        cardId: (JSON.parse(row.PAYLOAD) as { cardId: string }).cardId,
-        grade: (JSON.parse(row.PAYLOAD) as { grade: number }).grade,
-        effectiveTs: row.EFFECTIVE_TS.toISOString(),
-        deviceId: hexToUuid(row.DEVICE_ID),
-        clientSeq: row.CLIENT_SEQ,
-        serverSeq: row.SERVER_SEQ,
-      }));
+      return r.rows.map((row) => {
+        const p = JSON.parse(row.payload) as { cardId: string; grade: number };
+        return {
+          cardId: p.cardId,
+          grade: p.grade,
+          effectiveTs: row.effective_ts.toISOString(),
+          deviceId: row.device_id,
+          clientSeq: row.client_seq,
+          serverSeq: row.server_seq,
+        };
+      });
     },
 
     async upsertReviewCards(userId, rows) {
       if (rows.length === 0) return;
-      await conn.executeMany(
-        `MERGE INTO REVIEW_CARDS t
-         USING (SELECT :userId AS USER_ID, :cardId AS CARD_ID FROM DUAL) s
-            ON (t.USER_ID = s.USER_ID AND t.CARD_ID = s.CARD_ID)
-          WHEN MATCHED THEN UPDATE SET t.EASINESS = :easiness, t.INTERVAL_DAYS = :intervalDays,
-               t.REPETITIONS = :repetitions, t.DUE_AT = :dueAt, t.LAST_REVIEWED_AT = :lastReviewedAt
-          WHEN NOT MATCHED THEN INSERT (USER_ID, CARD_ID, EASINESS, INTERVAL_DAYS, REPETITIONS, DUE_AT, LAST_REVIEWED_AT)
-               VALUES (s.USER_ID, s.CARD_ID, :easiness, :intervalDays, :repetitions, :dueAt, :lastReviewedAt)`,
-        rows.map((r) => ({
-          userId: uuidToBuffer(userId),
-          cardId: r.cardId,
-          easiness: r.easiness,
-          intervalDays: r.intervalDays,
-          repetitions: r.repetitions,
-          dueAt: r.dueAt,
-          lastReviewedAt: r.lastReviewedAt,
-        })),
-        {
-          bindDefs: {
-            userId: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
-            cardId: { type: oracledb.STRING, maxSize: 64 },
-            easiness: { type: oracledb.NUMBER },
-            intervalDays: { type: oracledb.NUMBER },
-            repetitions: { type: oracledb.NUMBER },
-            dueAt: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
-            lastReviewedAt: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
-          },
-        },
+      // Chaves ordenadas: dois lotes que se cruzam travam as linhas na mesma ordem (sem deadlock).
+      const sorted = byKey(rows, (r) => r.cardId);
+      await conn.query(
+        `INSERT INTO review_cards (user_id, card_id, easiness, interval_days, repetitions, due_at, last_reviewed_at)
+         SELECT $1::uuid, t.card_id, t.easiness, t.interval_days, t.repetitions, t.due_at, t.last_reviewed_at
+           FROM unnest($2::text[], $3::numeric[], $4::int[], $5::int[], $6::timestamptz[], $7::timestamptz[])
+                WITH ORDINALITY AS t(card_id, easiness, interval_days, repetitions, due_at, last_reviewed_at, ord)
+          ORDER BY t.ord
+         ON CONFLICT (user_id, card_id) DO UPDATE
+            SET easiness = EXCLUDED.easiness, interval_days = EXCLUDED.interval_days,
+                repetitions = EXCLUDED.repetitions, due_at = EXCLUDED.due_at,
+                last_reviewed_at = EXCLUDED.last_reviewed_at`,
+        [
+          userId,
+          sorted.map((r) => r.cardId),
+          sorted.map((r) => r.easiness),
+          sorted.map((r) => r.intervalDays),
+          sorted.map((r) => r.repetitions),
+          sorted.map((r) => r.dueAt),
+          sorted.map((r) => r.lastReviewedAt),
+        ],
       );
     },
 
     async goalEvents(userId, fromDate): Promise<StoredGoalEvent[]> {
-      const base = `SELECT ${EVENT_COLUMNS} FROM PROGRESS_EVENTS
-          WHERE USER_ID = :userId AND SUBJECT_KEY = 'daily_goal' AND EVENT_TYPE = 'daily_goal.set'`;
-      const binds = { userId: uuidToBuffer(userId), fromDate };
-      // Ordem canonica ao contrario: (EFFECTIVE_TS, DEVICE_ID, CLIENT_SEQ, SERVER_SEQ). DEVICE_ID em RAW
-      // ordena igual ao UUID em texto minusculo.
-      const window = await conn.execute<EventDbRow>(
-        `${base} AND LOCAL_DATE >= TO_DATE(:fromDate, ${DATE_FMT})`,
+      const base = `SELECT ${EVENT_COLUMNS} FROM progress_events
+          WHERE user_id = $1 AND subject_key = 'daily_goal' AND event_type = 'daily_goal.set'`;
+      const binds = [userId, fromDate];
+      // Ordem canonica ao contrario: (effective_ts, device_id, client_seq, server_seq). A ordem bytewise do
+      // `uuid` coincide com a do texto minusculo usado em memoria.
+      const window = await conn.query<EventDbRow>(`${base} AND local_date >= $2::date`, binds);
+      const before = await conn.query<EventDbRow>(
+        `${base} AND local_date < $2::date
+          ORDER BY effective_ts DESC, device_id DESC, client_seq DESC, server_seq DESC
+          LIMIT 1`,
         binds,
       );
-      const before = await conn.execute<EventDbRow>(
-        `${base} AND LOCAL_DATE < TO_DATE(:fromDate, ${DATE_FMT})
-          ORDER BY EFFECTIVE_TS DESC, DEVICE_ID DESC, CLIENT_SEQ DESC, SERVER_SEQ DESC
-          FETCH FIRST 1 ROWS ONLY`,
-        binds,
-      );
-      return [...(before.rows ?? []), ...(window.rows ?? [])].map((row) => ({
-        effectiveTs: row.EFFECTIVE_TS.toISOString(),
-        deviceId: hexToUuid(row.DEVICE_ID),
-        clientSeq: row.CLIENT_SEQ,
-        serverSeq: row.SERVER_SEQ,
-        localDate: row.D,
-        goalXp: (JSON.parse(row.PAYLOAD) as { goalXp: number }).goalXp,
+      return [...before.rows, ...window.rows].map((row) => ({
+        effectiveTs: row.effective_ts.toISOString(),
+        deviceId: row.device_id,
+        clientSeq: row.client_seq,
+        serverSeq: row.server_seq,
+        localDate: row.local_date,
+        goalXp: (JSON.parse(row.payload) as { goalXp: number }).goalXp,
       }));
     },
 
     async dailyActivity(userId, dates) {
       if (dates.length === 0) return [];
-      const d = dateList(dates);
-      const r = await conn.execute<ActivityDbRow>(
-        `SELECT ${ACTIVITY_COLUMNS} FROM DAILY_ACTIVITY WHERE USER_ID = :userId AND LOCAL_DATE IN (${d.sql})`,
-        { userId: uuidToBuffer(userId), ...d.binds } as never,
+      const r = await conn.query<ActivityDbRow>(
+        `SELECT ${ACTIVITY_COLUMNS} FROM daily_activity WHERE user_id = $1 AND local_date = ANY($2::date[])`,
+        [userId, dates],
       );
-      return (r.rows ?? []).map(toActivity);
+      return r.rows.map(toActivity);
     },
 
     async dailyActivitySince(userId, fromDate) {
-      const r = await conn.execute<ActivityDbRow>(
-        `SELECT ${ACTIVITY_COLUMNS} FROM DAILY_ACTIVITY
-          WHERE USER_ID = :userId AND LOCAL_DATE >= TO_DATE(:fromDate, ${DATE_FMT}) ORDER BY LOCAL_DATE`,
-        { userId: uuidToBuffer(userId), fromDate },
+      const r = await conn.query<ActivityDbRow>(
+        `SELECT ${ACTIVITY_COLUMNS} FROM daily_activity
+          WHERE user_id = $1 AND local_date >= $2::date ORDER BY local_date`,
+        [userId, fromDate],
       );
-      return (r.rows ?? []).map(toActivity);
+      return r.rows.map(toActivity);
     },
 
     async upsertDailyActivity(userId, rows) {
       if (rows.length === 0) return;
-      await conn.executeMany(
-        `MERGE INTO DAILY_ACTIVITY d
-         USING (SELECT :userId AS USER_ID, TO_DATE(:localDate, ${DATE_FMT}) AS LOCAL_DATE, :xp AS XP,
-                       :lessons AS LESSONS_COMPLETED, :goalXp AS GOAL_XP, :goalMet AS GOAL_MET,
-                       :streak AS COUNTS_FOR_STREAK FROM DUAL) s
-            ON (d.USER_ID = s.USER_ID AND d.LOCAL_DATE = s.LOCAL_DATE)
-          WHEN MATCHED THEN UPDATE SET d.XP = s.XP, d.LESSONS_COMPLETED = s.LESSONS_COMPLETED,
-               d.GOAL_XP = s.GOAL_XP, d.GOAL_MET = s.GOAL_MET, d.COUNTS_FOR_STREAK = s.COUNTS_FOR_STREAK
-          WHEN NOT MATCHED THEN INSERT (USER_ID, LOCAL_DATE, XP, LESSONS_COMPLETED, GOAL_XP, GOAL_MET, COUNTS_FOR_STREAK)
-               VALUES (s.USER_ID, s.LOCAL_DATE, s.XP, s.LESSONS_COMPLETED, s.GOAL_XP, s.GOAL_MET, s.COUNTS_FOR_STREAK)`,
-        rows.map((r) => ({
-          userId: uuidToBuffer(userId),
-          localDate: r.date,
-          xp: r.xp,
-          lessons: r.lessonsCompleted,
-          goalXp: r.goalXp,
-          goalMet: r.goalMet ? 1 : 0,
-          streak: r.countsForStreak ? 1 : 0,
-        })),
-        {
-          bindDefs: {
-            userId: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
-            localDate: { type: oracledb.STRING, maxSize: 10 },
-            xp: { type: oracledb.NUMBER },
-            lessons: { type: oracledb.NUMBER },
-            goalXp: { type: oracledb.NUMBER },
-            goalMet: { type: oracledb.NUMBER },
-            streak: { type: oracledb.NUMBER },
-          },
-        },
+      const sorted = byKey(rows, (r) => r.date);
+      await conn.query(
+        `INSERT INTO daily_activity (user_id, local_date, xp, lessons_completed, goal_xp, goal_met, counts_for_streak)
+         SELECT $1::uuid, t.local_date, t.xp, t.lessons_completed, t.goal_xp, t.goal_met, t.counts_for_streak
+           FROM unnest($2::date[], $3::int[], $4::int[], $5::int[], $6::boolean[], $7::boolean[])
+                WITH ORDINALITY AS t(local_date, xp, lessons_completed, goal_xp, goal_met, counts_for_streak, ord)
+          ORDER BY t.ord
+         ON CONFLICT (user_id, local_date) DO UPDATE
+            SET xp = EXCLUDED.xp, lessons_completed = EXCLUDED.lessons_completed,
+                goal_xp = EXCLUDED.goal_xp, goal_met = EXCLUDED.goal_met,
+                counts_for_streak = EXCLUDED.counts_for_streak`,
+        [
+          userId,
+          sorted.map((r) => r.date),
+          sorted.map((r) => r.xp),
+          sorted.map((r) => r.lessonsCompleted),
+          sorted.map((r) => r.goalXp),
+          sorted.map((r) => r.goalMet),
+          sorted.map((r) => r.countsForStreak),
+        ],
       );
     },
 
     async streakDays(userId) {
-      const r = await conn.execute<{ D: string }>(
-        `SELECT TO_CHAR(LOCAL_DATE, ${DATE_FMT}) AS D FROM DAILY_ACTIVITY
-          WHERE USER_ID = :userId AND COUNTS_FOR_STREAK = 1 ORDER BY LOCAL_DATE`,
-        { userId: uuidToBuffer(userId) },
+      const r = await conn.query<{ local_date: string }>(
+        `SELECT local_date FROM daily_activity
+          WHERE user_id = $1 AND counts_for_streak ORDER BY local_date`,
+        [userId],
       );
-      return (r.rows ?? []).map((row) => row.D);
+      return r.rows.map((row) => row.local_date);
     },
 
     async upsertLessonProgress(userId, rows: LessonProgressRow[]) {
       if (rows.length === 0) return;
-      await conn.executeMany(
-        `MERGE INTO LESSON_PROGRESS t
-         USING (SELECT :userId AS USER_ID, :lessonId AS LESSON_ID, :completions AS COMPLETIONS,
-                       :bestScore AS BEST_SCORE, :first AS FIRST_COMPLETED_AT, :last AS LAST_COMPLETED_AT FROM DUAL) s
-            ON (t.USER_ID = s.USER_ID AND t.LESSON_ID = s.LESSON_ID)
-          WHEN MATCHED THEN UPDATE SET t.COMPLETIONS = s.COMPLETIONS, t.BEST_SCORE = s.BEST_SCORE,
-               t.FIRST_COMPLETED_AT = s.FIRST_COMPLETED_AT, t.LAST_COMPLETED_AT = s.LAST_COMPLETED_AT
-          WHEN NOT MATCHED THEN INSERT (USER_ID, LESSON_ID, COMPLETIONS, BEST_SCORE, FIRST_COMPLETED_AT, LAST_COMPLETED_AT)
-               VALUES (s.USER_ID, s.LESSON_ID, s.COMPLETIONS, s.BEST_SCORE, s.FIRST_COMPLETED_AT, s.LAST_COMPLETED_AT)`,
-        rows.map((r) => ({
-          userId: uuidToBuffer(userId),
-          lessonId: r.lessonId,
-          completions: r.completions,
-          bestScore: r.bestScore,
-          first: r.firstCompletedAt,
-          last: r.lastCompletedAt,
-        })),
-        {
-          bindDefs: {
-            userId: { type: oracledb.DB_TYPE_RAW, maxSize: 16 },
-            lessonId: { type: oracledb.STRING, maxSize: 64 },
-            completions: { type: oracledb.NUMBER },
-            bestScore: { type: oracledb.NUMBER },
-            first: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
-            last: { type: oracledb.DB_TYPE_TIMESTAMP_TZ },
-          },
-        },
+      const sorted = byKey(rows, (r) => r.lessonId);
+      await conn.query(
+        `INSERT INTO lesson_progress (user_id, lesson_id, completions, best_score, first_completed_at, last_completed_at)
+         SELECT $1::uuid, t.lesson_id, t.completions, t.best_score, t.first_completed_at, t.last_completed_at
+           FROM unnest($2::text[], $3::int[], $4::int[], $5::timestamptz[], $6::timestamptz[])
+                WITH ORDINALITY AS t(lesson_id, completions, best_score, first_completed_at, last_completed_at, ord)
+          ORDER BY t.ord
+         ON CONFLICT (user_id, lesson_id) DO UPDATE
+            SET completions = EXCLUDED.completions, best_score = EXCLUDED.best_score,
+                first_completed_at = EXCLUDED.first_completed_at,
+                last_completed_at = EXCLUDED.last_completed_at`,
+        [
+          userId,
+          sorted.map((r) => r.lessonId),
+          sorted.map((r) => r.completions),
+          sorted.map((r) => r.bestScore),
+          sorted.map((r) => r.firstCompletedAt),
+          sorted.map((r) => r.lastCompletedAt),
+        ],
       );
     },
 
     async upsertDevice(userId, deviceId, lastEffectiveTs, lastClientSeq, now) {
-      await conn.execute(
-        `MERGE INTO SYNC_DEVICES t
-         USING (SELECT :userId AS USER_ID, :deviceId AS DEVICE_ID FROM DUAL) s
-            ON (t.USER_ID = s.USER_ID AND t.DEVICE_ID = s.DEVICE_ID)
-          WHEN MATCHED THEN UPDATE SET t.LAST_SYNC_AT = :now, t.LAST_EFFECTIVE_TS = :eff, t.LAST_CLIENT_SEQ = :seq
-          WHEN NOT MATCHED THEN INSERT (USER_ID, DEVICE_ID, FIRST_SEEN_AT, LAST_SYNC_AT, LAST_EFFECTIVE_TS, LAST_CLIENT_SEQ)
-               VALUES (s.USER_ID, s.DEVICE_ID, :now, :now, :eff, :seq)`,
-        {
-          userId: uuidToBuffer(userId),
-          deviceId: uuidToBuffer(deviceId),
-          now: ts(now),
-          eff: ts(lastEffectiveTs),
-          seq: lastClientSeq,
-        },
+      await conn.query(
+        `INSERT INTO sync_devices (user_id, device_id, first_seen_at, last_sync_at, last_effective_ts, last_client_seq)
+         VALUES ($1, $2, $3, $3, $4, $5)
+         ON CONFLICT (user_id, device_id) DO UPDATE
+            SET last_sync_at = EXCLUDED.last_sync_at, last_effective_ts = EXCLUDED.last_effective_ts,
+                last_client_seq = EXCLUDED.last_client_seq`,
+        [userId, uuid(deviceId), now, lastEffectiveTs, lastClientSeq],
       );
     },
 
     async saveState(userId, s, now) {
-      await conn.execute(
-        `UPDATE USER_PROGRESS_STATE
-            SET XP_TOTAL = :xp, STREAK_CURRENT = :cur, STREAK_BEST = :best,
-                STREAK_LAST_DATE = TO_DATE(:last, ${DATE_FMT}), DAILY_GOAL_XP = :goal,
-                RULES_VERSION = :rules, STATE_VERSION = :version, UPDATED_AT = :now
-          WHERE USER_ID = :userId`,
-        {
-          xp: s.xpTotal,
-          cur: s.streakCurrent,
-          best: s.streakBest,
-          last: { val: s.streakLastDate, type: oracledb.STRING },
-          goal: s.dailyGoalXp,
-          rules: s.rulesVersion,
-          version: s.stateVersion,
-          now: ts(now),
-          userId: uuidToBuffer(userId),
-        },
+      await conn.query(
+        `UPDATE user_progress_state
+            SET xp_total = $2, streak_current = $3, streak_best = $4, streak_last_date = $5::date,
+                daily_goal_xp = $6, rules_version = $7, state_version = $8, updated_at = $9
+          WHERE user_id = $1`,
+        [
+          userId,
+          s.xpTotal,
+          s.streakCurrent,
+          s.streakBest,
+          s.streakLastDate,
+          s.dailyGoalXp,
+          s.rulesVersion,
+          s.stateVersion,
+          now,
+        ],
       );
     },
 
     async reviewDueCount(userId, now) {
-      const r = await conn.execute<{ N: number }>(
-        `SELECT COUNT(1) AS N FROM REVIEW_CARDS WHERE USER_ID = :userId AND DUE_AT <= :now`,
-        { userId: uuidToBuffer(userId), now: ts(now) },
+      const r = await conn.query<{ n: number }>(
+        `SELECT count(*) AS n FROM review_cards WHERE user_id = $1 AND due_at <= $2`,
+        [userId, now],
       );
-      return r.rows?.[0]?.N ?? 0;
+      return r.rows[0]?.n ?? 0;
     },
   };
 }
 
-export function createOracleProgressStore(db: Database): ProgressStore {
+export function createPostgresProgressStore(db: Database): ProgressStore {
   return {
     transaction: (fn) => db.withTransaction((conn) => fn(createTx(conn))),
 
     snapshot: (userId, historyFrom, now) =>
       db.withConnection(async (conn): Promise<ProgressSnapshot> => {
         const tx = createTx(conn);
-        const id = uuidToBuffer(userId);
-        // `FOR UPDATE` nao se aplica a leitura: este caminho nao trava ninguem.
-        const state = await conn.execute<StateRow>(
-          `SELECT ${STATE_COLUMNS} FROM USER_PROGRESS_STATE WHERE USER_ID = :id`,
-          { id },
+        // Leitura sem FOR UPDATE: este caminho nao trava ninguem.
+        const state = await conn.query<StateRow>(
+          `SELECT ${STATE_COLUMNS} FROM user_progress_state WHERE user_id = $1`,
+          [userId],
         );
-        const lessons = await conn.execute<{
-          LESSON_ID: string;
-          COMPLETIONS: number;
-          BEST_SCORE: number | null;
-          FIRST_COMPLETED_AT: Date | null;
-          LAST_COMPLETED_AT: Date | null;
-        }>(
-          `SELECT LESSON_ID, COMPLETIONS, BEST_SCORE, FIRST_COMPLETED_AT, LAST_COMPLETED_AT
-             FROM LESSON_PROGRESS WHERE USER_ID = :id ORDER BY LESSON_ID`,
-          { id },
+        const lessons = await conn.query<LessonDbRow>(
+          `SELECT ${LESSON_COLUMNS} FROM lesson_progress WHERE user_id = $1 ORDER BY lesson_id`,
+          [userId],
         );
-        const cards = await conn.execute<CardDbRow>(
-          `SELECT ${CARD_COLUMNS}
-             FROM REVIEW_CARDS WHERE USER_ID = :id ORDER BY DUE_AT FETCH FIRST 500 ROWS ONLY`,
-          { id },
+        const cards = await conn.query<CardDbRow>(
+          `SELECT ${CARD_COLUMNS} FROM review_cards WHERE user_id = $1 ORDER BY due_at, card_id LIMIT 500`,
+          [userId],
         );
-        const stateRow = state.rows?.[0];
+        const stateRow = state.rows[0];
         return {
           state: stateRow ? toState(stateRow) : null,
-          lessons: (lessons.rows ?? []).map((r) => ({
-            lessonId: r.LESSON_ID,
-            completions: r.COMPLETIONS,
-            bestScore: r.BEST_SCORE,
-            firstCompletedAt: r.FIRST_COMPLETED_AT,
-            lastCompletedAt: r.LAST_COMPLETED_AT,
-          })),
+          lessons: lessons.rows.map(toLesson),
           history: await tx.dailyActivitySince(userId, historyFrom),
-          reviewCards: (cards.rows ?? []).map(toCard),
+          reviewCards: cards.rows.map(toCard),
           reviewDueCount: await tx.reviewDueCount(userId, now),
         };
       }),
 
     dueCards: (userId, now, limit) =>
       db.withConnection(async (conn) => {
-        const id = uuidToBuffer(userId);
-        // Faixa em IX_REVIEW_CARDS_USER_DUE (USER_ID, DUE_AT): ja sai ordenado por vencimento.
-        const cards = await conn.execute<CardDbRow>(
-          `SELECT ${CARD_COLUMNS} FROM REVIEW_CARDS
-            WHERE USER_ID = :id AND DUE_AT <= :now ORDER BY DUE_AT, CARD_ID FETCH FIRST :n ROWS ONLY`,
-          { id, now: ts(now), n: limit },
+        // Faixa em ix_review_cards_user_due (user_id, due_at): ja sai ordenado por vencimento.
+        const cards = await conn.query<CardDbRow>(
+          `SELECT ${CARD_COLUMNS} FROM review_cards
+            WHERE user_id = $1 AND due_at <= $2 ORDER BY due_at, card_id LIMIT $3`,
+          [userId, now, limit],
         );
         return {
-          cards: (cards.rows ?? []).map(toCard),
+          cards: cards.rows.map(toCard),
           dueCount: await createTx(conn).reviewDueCount(userId, now),
         };
       }),

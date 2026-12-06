@@ -16,9 +16,10 @@ Você cuida de build, empacotamento, execução e entrega do CifrAI.
 ## Docker
 - **Multi-stage**, imagens enxutas, usuário **não-root**, `HEALTHCHECK`, `.dockerignore` rigoroso, versões **fixas** (sem `latest`).
 - `web`: build Vite → servido por Caddy/nginx (estático, com cache de assets versionados e `no-cache` no `index.html` e no service worker).
-- `api`: Node LTS, `pnpm deploy`/prune de dev deps, `node-oracledb` thin (sem Instant Client).
-- `migrate`: Flyway em container *run-once* (profile `migrate`), usa `CIFRAI_MIG`.
-- **Oracle fora do compose.** Acesso por `extra_hosts: ["host.docker.internal:host-gateway"]` ou IP/hostname da VM; variáveis `ORACLE_HOST`, `ORACLE_PORT`, `ORACLE_SERVICE`, `ORACLE_USER`, `ORACLE_PASSWORD`.
+- `api`: Node LTS, `pnpm deploy`/prune de dev deps, driver `pg` (JS puro, sem cliente nativo).
+- `migrate`: Flyway em container *run-once* (profile `migrate`), usa `cifrai_mig`.
+- `postgres`: `postgres:17.12-alpine` no compose, volume `pg_data`, healthcheck por TCP, rede interna, sem porta publicada em prod (em dev só `127.0.0.1`). Papéis criados por `infra/postgres/init/01-roles.sh` apenas em volume vazio; `INIT_ENV=production` recusa senhas placeholder. Variáveis: `POSTGRES_PASSWORD`, `PG_MIG_PASSWORD`, `PG_APP_PASSWORD`.
+- Backup/restore: `infra/scripts/backup.sh`, `restore.sh` e a prova `test-backup-restore.sh`; runbooks em `docs/runbooks/`. O CI tem o job `db` (`pnpm validate --db`).
 
 ## Compose
 - `compose.yaml` (base) + `compose.dev.yaml` (bind mounts, hot reload, portas expostas) + `compose.prod.yaml` (restart, limites de CPU/memória, `read_only: true` onde possível, logs com rotação, sem portas internas expostas).

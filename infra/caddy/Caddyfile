@@ -6,6 +6,12 @@
 	admin localhost:2019
 	# Acesso por IP (LAN): o navegador nao envia SNI; sem isto o handshake falha. Defina DEFAULT_SNI com o IP.
 	default_sni {$DEFAULT_SNI:localhost}
+	# Atras do tunel Cloudflare (via VM do proxy): confia no cabecalho de IP real so vindo dela.
+	servers {
+		trusted_proxies static {$TRUSTED_EDGE_PROXIES:192.168.20.203/32}
+		# So Cf-Connecting-Ip: o primeiro valor do X-Forwarded-For e forjavel pelo cliente.
+		client_ip_headers Cf-Connecting-Ip
+	}
 }
 
 {$SITE_ADDRESS:localhost} {
@@ -13,7 +19,11 @@
 	encode zstd gzip
 
 	handle_path /api/* {
-		reverse_proxy api:3000
+		# Sobrescreve o XFF com o IP do cliente ja resolvido (so confia em Cf-Connecting-Ip vindo de TRUSTED_EDGE_PROXIES).
+		# Sem isto o Caddy anexaria o IP do peer (a VM do tunel) e a API veria todos como um IP so no rate limit.
+		reverse_proxy api:3000 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {

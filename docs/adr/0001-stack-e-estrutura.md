@@ -1,5 +1,7 @@
 # ADR-0001: Stack e estrutura do repositório
 
+> **Parcialmente substituído pelo ADR-0005** (banco, driver, migrações, modelo de dados): o banco passou a ser PostgreSQL 17 em container, com `pg` e Flyway reescrito. As seções sobre Oracle/`node-oracledb` abaixo são histórico e não valem mais; o restante segue vigente. O código e as migrações Oracle desse período estão na tag git `oracle-final` (commit 5fb4967).
+
 Status: aceito (aprovado pelo usuário em 2026-11-15)
 Data: 2026-11-15
 

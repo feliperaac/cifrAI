@@ -1,79 +1,73 @@
-import oracledb, { type Connection } from 'oracledb';
-import { hexToUuid, uuidToBuffer } from '../auth/ids.js';
 import type { AuthStore, NewSession, NewUser, SessionRecord, UserRecord } from '../auth/types.js';
 import { isUniqueViolation } from '../db/errors.js';
-import type { Database } from '../db/oracle.js';
+import type { Database, PoolClient } from '../db/postgres.js';
 import { AppError } from '../errors.js';
 
-const ts = (d: Date) => ({ val: d, type: oracledb.DB_TYPE_TIMESTAMP_TZ });
-
 interface UserRow {
-  ID: string;
-  EMAIL: string;
-  PASSWORD_HASH: string;
-  DISPLAY_NAME: string | null;
-  TIMEZONE: string;
-  LOCALE: string;
-  LEFT_HANDED: number;
-  CREATED_AT: Date;
+  id: string;
+  email: string;
+  password_hash: string | null;
+  google_sub: string | null;
+  display_name: string | null;
+  birth_date: string | null;
+  timezone: string;
+  locale: string;
+  left_handed: boolean;
+  created_at: Date;
 }
 
-const USER_COLUMNS = `RAWTOHEX(u.ID) AS ID, u.EMAIL, u.PASSWORD_HASH, u.DISPLAY_NAME, u.TIMEZONE,
-       u.LOCALE, u.LEFT_HANDED, u.CREATED_AT`;
+const USER_COLUMNS = `u.id, u.email, u.password_hash, u.google_sub, u.display_name, u.birth_date,
+       u.timezone, u.locale, u.left_handed, u.created_at`;
 
 const toUser = (r: UserRow): UserRecord => ({
-  id: hexToUuid(r.ID),
-  email: r.EMAIL,
-  passwordHash: r.PASSWORD_HASH,
-  displayName: r.DISPLAY_NAME,
-  timezone: r.TIMEZONE,
-  locale: r.LOCALE,
-  leftHanded: r.LEFT_HANDED === 1,
-  createdAt: r.CREATED_AT,
+  id: r.id,
+  email: r.email,
+  passwordHash: r.password_hash,
+  googleSub: r.google_sub,
+  displayName: r.display_name,
+  birthDate: r.birth_date,
+  timezone: r.timezone,
+  locale: r.locale,
+  leftHanded: r.left_handed,
+  createdAt: r.created_at,
 });
 
-async function insertSession(conn: Connection, s: NewSession): Promise<void> {
-  await conn.execute(
-    `INSERT INTO SESSIONS (ID, USER_ID, TOKEN_HASH, CLIENT_KIND, CREATED_AT, LAST_SEEN_AT, EXPIRES_AT, ABSOLUTE_EXPIRES_AT)
-     VALUES (:id, :userId, :tokenHash, :clientKind, :createdAt, :createdAt, :expiresAt, :absExpiresAt)`,
-    {
-      id: uuidToBuffer(s.id),
-      userId: uuidToBuffer(s.userId),
-      tokenHash: s.tokenHash,
-      clientKind: s.clientKind,
-      createdAt: ts(s.createdAt),
-      expiresAt: ts(s.expiresAt),
-      absExpiresAt: ts(s.absoluteExpiresAt),
-    },
+async function insertSession(conn: PoolClient, s: NewSession): Promise<void> {
+  await conn.query(
+    `INSERT INTO sessions (id, user_id, token_hash, client_kind, created_at, last_seen_at, expires_at, absolute_expires_at)
+     VALUES ($1, $2, $3, $4, $5, $5, $6, $7)`,
+    [s.id, s.userId, s.tokenHash, s.clientKind, s.createdAt, s.expiresAt, s.absoluteExpiresAt],
   );
 }
 
-export function createOracleAuthStore(db: Database): AuthStore {
+export function createPostgresAuthStore(db: Database): AuthStore {
   return {
     async createUserWithSession(user: NewUser, session: NewSession, dailyGoalXp) {
       try {
         await db.withTransaction(async (conn) => {
-          await conn.execute(
-            `INSERT INTO USERS (ID, EMAIL, PASSWORD_HASH, DISPLAY_NAME, TIMEZONE, LOCALE)
-             VALUES (:id, :email, :passwordHash, :displayName, :timezone, :locale)`,
-            {
-              id: uuidToBuffer(user.id),
-              email: user.email,
-              passwordHash: user.passwordHash,
-              // string vazia seria NULL de qualquer forma; aqui ja chega null ou texto nao vazio.
-              displayName: { val: user.displayName, type: oracledb.STRING },
-              timezone: user.timezone,
-              locale: user.locale,
-            },
+          await conn.query(
+            `INSERT INTO users (id, email, password_hash, google_sub, display_name, birth_date, timezone, locale)
+             VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8)`,
+            [
+              user.id,
+              user.email,
+              user.passwordHash,
+              user.googleSub ?? null,
+              // '' nao vira NULL no Postgres e violaria o CHECK: normaliza aqui tambem.
+              user.displayName || null,
+              user.birthDate ?? null,
+              user.timezone,
+              user.locale,
+            ],
           );
-          await conn.execute(
-            `INSERT INTO USER_PROGRESS_STATE (USER_ID, DAILY_GOAL_XP) VALUES (:id, :goal)`,
-            { id: uuidToBuffer(user.id), goal: dailyGoalXp },
+          await conn.query(
+            `INSERT INTO user_progress_state (user_id, daily_goal_xp) VALUES ($1, $2)`,
+            [user.id, dailyGoalXp],
           );
           await insertSession(conn, session);
         });
       } catch (err) {
-        if (isUniqueViolation(err, 'UQ_USERS_EMAIL')) {
+        if (isUniqueViolation(err, 'uq_users_email')) {
           throw new AppError(409, 'EMAIL_TAKEN', 'Este e-mail ja esta cadastrado.');
         }
         throw err;
@@ -82,71 +76,71 @@ export function createOracleAuthStore(db: Database): AuthStore {
 
     findUserByEmail: (email) =>
       db.withConnection(async (conn) => {
-        const r = await conn.execute<UserRow>(
-          `SELECT ${USER_COLUMNS} FROM USERS u WHERE u.EMAIL = :email`,
-          { email },
+        const r = await conn.query<UserRow>(
+          `SELECT ${USER_COLUMNS} FROM users u WHERE u.email = $1`,
+          [email],
         );
-        const row = r.rows?.[0];
+        const row = r.rows[0];
         return row ? toUser(row) : null;
       }),
 
     createSession: (session, now) =>
       db.withTransaction(async (conn) => {
-        await conn.execute(
-          `DELETE FROM SESSIONS
-            WHERE USER_ID = :userId
-              AND (REVOKED_AT IS NOT NULL OR ABSOLUTE_EXPIRES_AT < :now OR EXPIRES_AT < :now)`,
-          { userId: uuidToBuffer(session.userId), now: ts(now) },
+        await conn.query(
+          `DELETE FROM sessions
+            WHERE user_id = $1
+              AND (revoked_at IS NOT NULL OR absolute_expires_at < $2 OR expires_at < $2)`,
+          [session.userId, now],
         );
         await insertSession(conn, session);
       }),
 
     findSessionByTokenHash: (tokenHash) =>
       db.withConnection(async (conn) => {
-        const r = await conn.execute<
+        const r = await conn.query<
           UserRow & {
-            SESSION_ID: string;
-            LAST_SEEN_AT: Date;
-            EXPIRES_AT: Date;
-            ABSOLUTE_EXPIRES_AT: Date;
-            REVOKED_AT: Date | null;
+            session_id: string;
+            last_seen_at: Date;
+            expires_at: Date;
+            absolute_expires_at: Date;
+            revoked_at: Date | null;
           }
         >(
-          `SELECT RAWTOHEX(s.ID) AS SESSION_ID, s.LAST_SEEN_AT, s.EXPIRES_AT, s.ABSOLUTE_EXPIRES_AT,
-                  s.REVOKED_AT, ${USER_COLUMNS}
-             FROM SESSIONS s
-             JOIN USERS u ON u.ID = s.USER_ID
-            WHERE s.TOKEN_HASH = :tokenHash`,
-          { tokenHash },
+          `SELECT s.id AS session_id, s.last_seen_at, s.expires_at, s.absolute_expires_at,
+                  s.revoked_at, ${USER_COLUMNS}
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = $1`,
+          [tokenHash],
         );
-        const row = r.rows?.[0];
+        const row = r.rows[0];
         if (!row) return null;
         const user = toUser(row);
         const session: SessionRecord = {
-          id: hexToUuid(row.SESSION_ID),
+          id: row.session_id,
           userId: user.id,
-          lastSeenAt: row.LAST_SEEN_AT,
-          expiresAt: row.EXPIRES_AT,
-          absoluteExpiresAt: row.ABSOLUTE_EXPIRES_AT,
-          revokedAt: row.REVOKED_AT,
+          lastSeenAt: row.last_seen_at,
+          expiresAt: row.expires_at,
+          absoluteExpiresAt: row.absolute_expires_at,
+          revokedAt: row.revoked_at,
         };
         return { session, user };
       }),
 
     touchSession: (sessionId, lastSeenAt, expiresAt) =>
       db.withTransaction(async (conn) => {
-        await conn.execute(
-          `UPDATE SESSIONS SET LAST_SEEN_AT = :seen, EXPIRES_AT = :exp
-            WHERE ID = :id AND REVOKED_AT IS NULL`,
-          { id: uuidToBuffer(sessionId), seen: ts(lastSeenAt), exp: ts(expiresAt) },
+        await conn.query(
+          `UPDATE sessions SET last_seen_at = $2, expires_at = $3
+            WHERE id = $1 AND revoked_at IS NULL`,
+          [sessionId, lastSeenAt, expiresAt],
         );
       }),
 
     revokeSession: (tokenHash, at) =>
       db.withTransaction(async (conn) => {
-        await conn.execute(
-          `UPDATE SESSIONS SET REVOKED_AT = :at WHERE TOKEN_HASH = :tokenHash AND REVOKED_AT IS NULL`,
-          { tokenHash, at: ts(at) },
+        await conn.query(
+          `UPDATE sessions SET revoked_at = $2 WHERE token_hash = $1 AND revoked_at IS NULL`,
+          [tokenHash, at],
         );
       }),
   };

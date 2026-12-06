@@ -1,0 +1,55 @@
+const PG_MESSAGE_MAX = 200;
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+
+export interface SerializedError {
+  type: string;
+  message: string;
+  stack: string;
+  [key: string]: unknown;
+}
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/** Erros do `pg` (DatabaseError) trazem `severity` e um SQLSTATE em `code`. */
+export function isPgError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as Record<string, unknown>;
+  return typeof e.severity === 'string' && typeof e.code === 'string' && SQLSTATE.test(e.code);
+}
+
+/**
+ * Serializer de `err` do logger. Erros do pg perdem `detail`, `where`, `hint`, `internalQuery`,
+ * parametros e demais campos: o `detail` de uma violacao de CHECK/UNIQUE traz a linha inteira
+ * (e-mail, hash), que o redact por caminho nao alcanca. Mantem so o que identifica a falha.
+ */
+export function serializeError(err: unknown): SerializedError {
+  if (!(err instanceof Error)) {
+    return { type: typeof err, message: String(err).slice(0, PG_MESSAGE_MAX), stack: '' };
+  }
+  if (!isPgError(err)) {
+    const out: SerializedError = {
+      type: err.constructor.name,
+      message: err.message,
+      stack: err.stack ?? '',
+    };
+    const code = str((err as { code?: unknown }).code);
+    if (code) out.code = code;
+    return out;
+  }
+  const e = err as Error & Record<string, unknown>;
+  const out: SerializedError = {
+    type: 'DatabaseError',
+    message: err.message.slice(0, PG_MESSAGE_MAX),
+    stack: '',
+  };
+  for (const k of ['code', 'severity', 'constraint', 'table', 'schema', 'column'] as const) {
+    const v = str(e[k]);
+    if (v) out[k] = v;
+  }
+  // So os frames: a 1a linha do stack repete a mensagem original, sem truncar.
+  out.stack = (err.stack ?? '')
+    .split('\n')
+    .filter((l) => /^\s+at /.test(l))
+    .join('\n');
+  return out;
+}

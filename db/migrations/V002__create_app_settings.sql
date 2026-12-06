@@ -1,7 +1,8 @@
-CREATE TABLE APP_SETTINGS (
-    SETTING_KEY VARCHAR2(100 CHAR)        NOT NULL,
-    SETTING_VAL CLOB                      NOT NULL,
-    UPDATED_AT  TIMESTAMP WITH TIME ZONE  DEFAULT SYS_EXTRACT_UTC(SYSTIMESTAMP) NOT NULL,
-    CONSTRAINT PK_APP_SETTINGS PRIMARY KEY (SETTING_KEY),
-    CONSTRAINT CK_APP_SETTINGS_JSON CHECK (SETTING_VAL IS JSON)
-)
+CREATE TABLE app_settings (
+    setting_key text        NOT NULL,
+    setting_val text        NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT pk_app_settings PRIMARY KEY (setting_key),
+    CONSTRAINT ck_app_settings_key CHECK (setting_key <> '' AND char_length(setting_key) <= 100),
+    CONSTRAINT ck_app_settings_json CHECK (setting_val IS JSON)
+);

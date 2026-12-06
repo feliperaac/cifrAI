@@ -42,23 +42,24 @@ const trustProxySchema = z
     return entries;
   });
 
-const envSchema = z.object({
+const envObject = z.object({
   NODE_ENV: opt(z.enum(['development', 'test', 'production']).default('production')),
   API_HOST: opt(z.string().default('0.0.0.0')),
   API_PORT: opt(z.coerce.number().int().min(1).max(65535).default(3000)),
   LOG_LEVEL: opt(z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info')),
-  ORACLE_HOST: opt(z.string().default('host.docker.internal')),
-  ORACLE_PORT: opt(z.coerce.number().int().min(1).max(65535).default(1521)),
-  ORACLE_SERVICE: z.string().min(1),
-  ORACLE_USER: opt(z.string().default('CIFRAI_APP')),
-  ORACLE_PASSWORD: z.string().min(1),
-  ORACLE_SCHEMA: opt(
+  // PostgreSQL (ADR-0005): DATABASE_URL (postgres://...) ou PG_HOST/PG_PORT/PG_DATABASE/PG_USER/PG_PASSWORD.
+  DATABASE_URL: opt(
     z
       .string()
-      .regex(/^[A-Za-z][A-Za-z0-9_$#]{0,127}$/)
-      .default('CIFRAI_MIG'),
+      .refine((v) => /^postgres(ql)?:\/\/\S+$/.test(v), 'use uma URL postgres:// ou postgresql://')
+      .optional(),
   ),
-  ORACLE_POOL_MAX: opt(z.coerce.number().int().min(1).max(50).default(4)),
+  PG_HOST: opt(z.string().default('localhost')),
+  PG_PORT: opt(z.coerce.number().int().min(1).max(65535).default(5432)),
+  PG_DATABASE: opt(z.string().default('cifrai')),
+  PG_USER: opt(z.string().default('cifrai_app')),
+  PG_PASSWORD: opt(z.string().min(1).optional()),
+  PG_POOL_MAX: opt(z.coerce.number().int().min(1).max(50).default(4)),
   // Segredo do HMAC do token de sessao (ADR-0004). Minimo de 32 caracteres; gerar com `openssl rand -base64 48`.
   SESSION_SECRET: z
     .string()
@@ -84,19 +85,16 @@ const envSchema = z.object({
   SYNC_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(60)),
 });
 
+const envSchema = envObject;
+
+const isSet = (v: string | undefined) => v !== undefined && v.trim() !== '';
+
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
   host: string;
   port: number;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
-  oracle: {
-    connectString: string;
-    user: string;
-    password: string;
-    poolMax: number;
-    /** Schema dono das tabelas (CURRENT_SCHEMA); o CIFRAI_APP nao tem objetos proprios. */
-    schema: string;
-  };
+  postgres: PostgresConfig;
   sessionSecret: string;
   /** `false` ou lista de IP/CIDR repassada ao `trustProxy` do Fastify. */
   trustProxy: false | string[];
@@ -105,6 +103,17 @@ export interface AppConfig {
   /** Diretorio das unidades de conteudo; undefined = padrao relativo ao cwd. */
   contentDir: string | undefined;
   progress: ProgressConfig;
+}
+
+export interface PostgresConfig {
+  /** Quando presente, tem precedencia sobre host/port/database/user/password. */
+  connectionString: string | undefined;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string | undefined;
+  poolMax: number;
 }
 
 export interface ProgressConfig {
@@ -135,23 +144,28 @@ export class ConfigError extends Error {
 /** Valida o ambiente. As mensagens citam so o nome da variavel, nunca o valor (senha). */
 export function loadConfig(env: Record<string, string | undefined>): AppConfig {
   const parsed = envSchema.safeParse(env);
-  if (!parsed.success) {
-    throw new ConfigError(
-      parsed.error.issues.map((i) => `${i.path.join('.') || '(env)'}: ${i.message}`),
-    );
+  const problems = parsed.success
+    ? []
+    : parsed.error.issues.map((i) => `${i.path.join('.') || '(env)'}: ${i.message}`);
+  // Credencial do banco: DATABASE_URL (que ja carrega a senha) ou PG_PASSWORD; checada mesmo se outro campo falhou.
+  if (!isSet(env.DATABASE_URL) && !isSet(env.PG_PASSWORD)) {
+    problems.push('PG_PASSWORD: defina PG_PASSWORD (ou DATABASE_URL)');
   }
+  if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
   const e = parsed.data;
   return {
     nodeEnv: e.NODE_ENV,
     host: e.API_HOST,
     port: e.API_PORT,
     logLevel: e.LOG_LEVEL,
-    oracle: {
-      connectString: `${e.ORACLE_HOST}:${e.ORACLE_PORT}/${e.ORACLE_SERVICE}`,
-      user: e.ORACLE_USER,
-      password: e.ORACLE_PASSWORD,
-      poolMax: e.ORACLE_POOL_MAX,
-      schema: e.ORACLE_SCHEMA,
+    postgres: {
+      connectionString: e.DATABASE_URL,
+      host: e.PG_HOST,
+      port: e.PG_PORT,
+      database: e.PG_DATABASE,
+      user: e.PG_USER,
+      password: e.PG_PASSWORD,
+      poolMax: e.PG_POOL_MAX,
     },
     sessionSecret: e.SESSION_SECRET,
     trustProxy: e.TRUST_PROXY,

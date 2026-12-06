@@ -19,8 +19,8 @@
 | Linguagem | **TypeScript (strict)** em tudo | Um idioma, tipos e schemas compartilhados front/back, ótimo para IA e iteração rápida |
 | Front | React + Vite + PWA (`vite-plugin-pwa`), TanStack Query, Zustand, React Router, Tailwind + design tokens | Mobile-first, offline, leve |
 | Back | Node.js LTS + Fastify + Zod | Rápido, validação na borda, boa DX |
-| Banco | **Oracle 19c** via `node-oracledb` 6.x **thin mode** | Já disponível localmente; thin mode dispensa Oracle Instant Client na imagem |
-| Migrações | Flyway (container) com SQL versionado em `db/migrations` | Simples, auditável, funciona em Oracle |
+| Banco | **PostgreSQL 17** em container (volume nomeado) via `pg` (node-postgres) | Stack autocontido (`compose up`), CI testa migrações e integração de verdade, DDL transacional (ADR-0005) |
+| Migrações | Flyway (container) com SQL versionado em `db/migrations` | Simples, auditável, funciona em PostgreSQL |
 | Proxy/TLS | Caddy | HTTPS automático em prod e certificado interno em dev (microfone exige HTTPS) |
 | Áudio | Web Audio API + AudioWorklet | Afinador, metrônomo, tons de referência |
 | Mobile | PWA → **Capacitor** (WebView Android) | Mesmo código, melhor acesso a permissões/áudio que WebView "crua" |
@@ -66,7 +66,7 @@ pnpm test:e2e                  # Playwright (viewport mobile)
 pnpm content:validate          # valida todo packages/content contra o schema
 pnpm validate                  # pipeline local: format, lint, tipos, testes, build web e imagens Docker
 pnpm validate --stack          # + sobe o stack, confere /api/health, /api/ready e /; sempre derruba ao final
-pnpm validate --db             # + Flyway info/validate e teste de privilégios do CIFRAI_APP (Oracle real)
+pnpm validate --db             # + Postgres efêmero (projeto cifrai-dbtest): Flyway, privilégios do cifrai_app, modelo de progresso e integração da API
                                # detalhes e como registrar evidência: docs/validacao.md
 docker compose -f compose.yaml -f compose.dev.yaml up --build
 docker compose -f compose.yaml -f compose.dev.yaml run --rm migrate
@@ -82,19 +82,22 @@ docker compose -f compose.yaml -f compose.dev.yaml run --rm migrate
 - IDs de conteúdo são **estáveis e legíveis** (`u02.l03.e01`); nunca reutilize ou renumere.
 - Strings de UI em catálogo (não hardcoded em componentes), mesmo com só pt-BR.
 
-## 6. Oracle 19c: regras
+## 6. PostgreSQL 17: regras
 
-- Conectar por **service name do PDB** (`host:1521/SERVICE`), nunca SID, nunca `SYS`/`SYSTEM`.
-- Dois usuários: `CIFRAI_MIG` (DDL, usado só pelo Flyway) e `CIFRAI_APP` (DML mínimo, usado pela API).
-- **Sempre bind variables**. Proibido concatenar SQL com dado de usuário.
-- Booleano = `NUMBER(1)` com `CHECK (col IN (0,1))`. Chave primária = `GENERATED ALWAYS AS IDENTITY` (ou UUID em `RAW(16)` quando exposta).
-- Strings: `VARCHAR2(n CHAR)`. **Atenção:** string vazia vira `NULL` no Oracle; trate isso no código.
-- Datas: `TIMESTAMP WITH TIME ZONE`, gravar em UTC.
-- JSON em coluna: `CLOB/VARCHAR2` com `CHECK (col IS JSON)`.
-- Paginação com `OFFSET :o ROWS FETCH NEXT :n ROWS ONLY`. Nada de `SELECT *`.
-- Pool de conexões único por processo; healthcheck com `SELECT 1 FROM DUAL`.
-- Migrações são **imutáveis** depois de aplicadas; mudanças novas = novo arquivo. Sempre compatíveis com a versão anterior da API (expandir → migrar → contrair).
-- Container acessa o Oracle do host via `extra_hosts: ["host.docker.internal:host-gateway"]` (ou IP da VM). Oracle **não** entra no compose.
+- Três papéis (ADR-0005): `cifrai_admin` (bootstrap, nunca usado pela app), `cifrai_mig` (dono do schema `cifrai`, só Flyway e `backup.sh`) e `cifrai_app` (DML mínimo, usado pela API). Nunca superusuário na aplicação.
+- **Sempre parâmetros `$n`** (`pg`). Proibido concatenar SQL com dado de usuário. Nada de `SELECT *`.
+- Tipos: `boolean`, `uuid` (`gen_random_uuid()`), `bytea` para hashes, `timestamptz` gravado em UTC, `integer`/`bigint` para contadores. Chave primária = `GENERATED ALWAYS AS IDENTITY` ou `uuid` quando exposta.
+- Payload de evento: `text NOT NULL` com `CHECK (payload IS JSON OBJECT)` e limite de tamanho (não `jsonb`: grava-se a string canônica que foi hasheada).
+- Constraints **nomeadas** (`pk_`, `uq_`, `fk_`, `ck_`, `ix_`); a API classifica erros por `err.constraint`. Índice em toda FK usada em join.
+- `INSERT ... ON CONFLICT (alvo) DO ...` sempre com **alvo explícito** (outras UNIQUE devem estourar `23505`).
+- `''` não é NULL aqui: campos obrigatórios têm `CHECK (col <> '')` e a API continua normalizando no Zod.
+- Parsers do `pg`: `bigint` (tipo 20) vira `number` com guarda `Number.isSafeInteger`; `date` (1082) vira string `YYYY-MM-DD`. Nunca `BigInt` nem `numeric` para XP/contadores.
+- Erros por **SQLSTATE**: `23505`; `40P01`, `40001`, `55P03`, `57014` → 503 `DB_BUSY`; classe `08`, `57P01-03`, `53300` e falha de conexão → 503 `DB_UNAVAILABLE`. Pool único por processo, com `pool.on('error')`; healthcheck com `SELECT 1`.
+- Paginação com `LIMIT $1 OFFSET $2` e ordenação estável (desempate por chave única).
+- Migrações são **imutáveis depois de aplicadas em prod** (até o primeiro deploy foram reescritas do zero) e compatíveis com a versão anterior da API (expandir → migrar → contrair). DDL é transacional; `CREATE INDEX CONCURRENTLY` exige `executeInTransaction=false`.
+- **Backup (`infra/scripts/backup.sh`) antes de migrar em prod**, com cópia criptografada fora da VM. Restore: `docs/runbooks/backup-restore.md`.
+- Os papéis e o schema nascem em `infra/postgres/init/01-roles.sh`, **só em volume vazio**; mudar senha depois = `ALTER ROLE` (`docs/runbooks/troca-senha-papeis.md`). Com `INIT_ENV=production` o init recusa senhas placeholder.
+- O Postgres **entra no compose** (serviço `postgres`, rede interna, sem porta publicada em prod; em dev só `127.0.0.1`).
 
 ## 7. Docker, Compose e promoção dev → prod
 
@@ -125,7 +128,7 @@ Uma tarefa só está concluída quando **todos** forem verdadeiros e registrados
 | `gemini-architect` | Decisões de arquitetura, ADRs, segunda opinião, revisão de trade-offs (usa MCP do Gemini) |
 | `frontend-ui` | Telas, componentes, diagramas de acordes, fluxo de lição, PWA, acessibilidade |
 | `backend-api` | Rotas Fastify, regras de negócio, auth, XP/streak, sync de progresso |
-| `oracle-db` | Modelagem, migrações, queries, tuning, seeds |
+| `postgres-db` | Modelagem, migrações, queries, tuning, seeds, papéis e backup |
 | `devops-infra` | Dockerfiles, compose, Caddy, CI, deploy dev→prod, kube futuro |
 | `pedagogy-content` | Currículo, lições, exercícios, progressão, conteúdo de violão |
 | `audio-dsp` | Afinador, metrônomo, detecção de pitch, tons de referência |
@@ -142,8 +145,8 @@ Regra de orquestração: o agente principal **planeja e integra**; subagentes ex
 
 ## 11. Proibido
 
-- Commitar segredos, `.env`, dumps de banco ou wallets Oracle.
-- Usar `SYS/SYSTEM` na aplicação; SQL por concatenação; `SELECT *`.
+- Commitar segredos, `.env`, dumps de banco (`backups/`) ou senhas dos papéis.
+- Usar superusuário (`cifrai_admin`/`postgres`) na aplicação; SQL por concatenação; `SELECT *`.
 - Editar migração já aplicada.
 - Marcar tarefa como concluída sem evidência.
 - Adicionar dependência sem justificar no PR/log (tamanho, licença, manutenção).

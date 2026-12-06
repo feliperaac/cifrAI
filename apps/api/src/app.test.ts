@@ -2,7 +2,7 @@ import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { buildApp } from './app.js';
-import type { Database } from './db/oracle.js';
+import type { Database } from './db/postgres.js';
 
 const config = {
   logLevel: 'info',
@@ -43,7 +43,7 @@ describe('GET /ready', () => {
 
   it('503 sem vazar detalhes quando o banco falha', async () => {
     const db = fakeDb(async () => {
-      throw new Error('ORA-12514: segredo-interno host=10.0.0.1');
+      throw new Error('connection refused: segredo-interno host=10.0.0.1');
     });
     const app = await buildApp({ config, db, silent: true });
     const res = await app.inject({ method: 'GET', url: '/ready' });
@@ -51,7 +51,7 @@ describe('GET /ready', () => {
     expect(res.json()).toEqual({
       error: { code: 'NOT_READY', message: 'Servico indisponivel.' },
     });
-    expect(res.body).not.toContain('ORA-');
+    expect(res.body).not.toContain('connection refused');
     expect(res.body).not.toContain('10.0.0.1');
   });
 

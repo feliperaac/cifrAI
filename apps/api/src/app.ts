@@ -10,13 +10,15 @@ import { createArgon2Hasher } from './auth/password.js';
 import { AuthService } from './auth/service.js';
 import { DEFAULT_PROGRESS_CONFIG, type AppConfig } from './config.js';
 import { emptyCatalog, type ContentCatalog } from './content/catalog.js';
-import { mapOracleError } from './db/errors.js';
-import type { Database } from './db/oracle.js';
+import { mapDatabaseError } from './db/errors.js';
+import type { Database } from './db/postgres.js';
 import { AppError, codeForStatus, errorBody } from './errors.js';
+import { serializeError } from './log-serializers.js';
+import { registerNulGuard } from './nul-guard.js';
 import { ProgressService } from './progress/service.js';
 import type { ProgressStore } from './progress/types.js';
-import { createOracleAuthStore } from './repositories/auth-repository.js';
-import { createOracleProgressStore } from './repositories/progress-repository.js';
+import { createPostgresAuthStore } from './repositories/auth-repository.js';
+import { createPostgresProgressStore } from './repositories/progress-repository.js';
 import { DEFAULT_AUTH_LIMITS, authRoutes, type AuthLimits } from './routes/auth.js';
 import { progressRoutes } from './routes/progress.js';
 
@@ -27,12 +29,12 @@ export interface BuildAppOptions {
   > &
     Partial<Pick<AppConfig, 'progress'>>;
   db: Database;
-  /** Injeta um servico de autenticacao pronto (testes de rota sem Oracle). */
+  /** Injeta um servico de autenticacao pronto (testes de rota sem banco). */
   authService?: AuthService;
   authLimits?: AuthLimits;
   /** Catalogo de conteudo (padrao: vazio; o server.ts carrega de packages/content). */
   catalog?: ContentCatalog;
-  /** Injeta o store de progresso (testes sem Oracle). */
+  /** Injeta o store de progresso (testes sem banco). */
   progressStore?: ProgressStore;
   /** Substitui o relogio do servico de progresso (testes de tempo). */
   now?: () => Date;
@@ -58,6 +60,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     logger: {
       level: opts.silent ? 'silent' : config.logLevel,
       redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
+      serializers: { err: serializeError },
       ...(opts.logStream ? { stream: opts.logStream } : {}),
     },
     genReqId: () => randomUUID(),
@@ -96,13 +99,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       }
       return reply.status(err.statusCode).send(errorBody(err.code, err.message));
     }
-    const oracleErr = mapOracleError(err);
-    if (oracleErr) {
+    const dbErr = mapDatabaseError(err);
+    if (dbErr) {
       req.log.error({ err }, 'database unavailable');
-      if (oracleErr.retryAfterSeconds !== undefined) {
-        void reply.header('retry-after', String(oracleErr.retryAfterSeconds));
+      if (dbErr.retryAfterSeconds !== undefined) {
+        void reply.header('retry-after', String(dbErr.retryAfterSeconds));
       }
-      return reply.status(oracleErr.statusCode).send(errorBody(oracleErr.code, oracleErr.message));
+      return reply.status(dbErr.statusCode).send(errorBody(dbErr.code, dbErr.message));
     }
     const status = (err as FastifyError).statusCode;
     if (typeof status === 'number' && status >= 400 && status < 500) {
@@ -114,6 +117,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     return reply.status(500).send(errorBody('INTERNAL_ERROR', 'Erro interno do servidor.'));
   });
 
+  registerNulGuard(app);
   await app.register(cookie);
   await app.register(rateLimit, {
     global: false,
@@ -123,7 +127,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   const auth =
     opts.authService ??
     new AuthService({
-      store: createOracleAuthStore(db),
+      store: createPostgresAuthStore(db),
       hasher: createArgon2Hasher(),
       sessionSecret: config.sessionSecret,
     });
@@ -135,7 +139,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     const cfg = config.progress ?? DEFAULT_PROGRESS_CONFIG;
     const catalog = opts.catalog ?? emptyCatalog();
     const progress = new ProgressService({
-      store: opts.progressStore ?? createOracleProgressStore(db),
+      store: opts.progressStore ?? createPostgresProgressStore(db),
       catalog,
       rules: {
         streakBackfillDays: cfg.streakBackfillDays,

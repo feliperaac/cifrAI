@@ -13,4 +13,4 @@ coverage
 !**/README.md
 docs
 .DS_Store
-wallet
+backups/

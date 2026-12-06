@@ -1,7 +1,7 @@
 import { buildApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
 import { ContentLoadError, loadContentCatalog, DEFAULT_CONTENT_DIR } from './content/catalog.js';
-import { createOracleDatabase } from './db/oracle.js';
+import { createPostgresDatabase } from './db/postgres.js';
 
 async function main(): Promise<void> {
   let config;
@@ -26,7 +26,7 @@ async function main(): Promise<void> {
     throw err;
   }
 
-  const db = await createOracleDatabase(config.oracle);
+  const db = createPostgresDatabase(config.postgres);
   const app = await buildApp({ config, db, catalog });
   app.log.info({ contentVersion: catalog.version }, 'content loaded');
 

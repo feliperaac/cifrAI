@@ -16,7 +16,7 @@ for arg in "$@"; do
     -h | --help)
       echo "Uso: infra/scripts/validate.sh [--stack] [--db]"
       echo "  --stack  sobe o stack (HTTP 8088 / HTTPS 8443), confere saude e endpoints, derruba no fim"
-      echo "  --db     roda Flyway info/validate e o teste de privilegios do CIFRAI_APP (Oracle real)"
+      echo "  --db     roda Flyway migrate/info/validate, privilegios do cifrai_app e integracao da API num Postgres efemero (projeto cifrai-dbtest)"
       exit 0
       ;;
     *) echo "Argumento desconhecido: $arg (use --help)" >&2; exit 2 ;;
@@ -114,6 +114,7 @@ limpar_stub_db() {
 ao_sair() {
   local codigo=$?
   derrubar_stack
+  derrubar_db
   limpar_stub_db
   trap - EXIT
   exit "$codigo"
@@ -167,24 +168,53 @@ stack_endpoints() {
 }
 
 # ---------- db ----------
-db_flyway() {
-  "${COMPOSE_BASE[@]}" --profile migrate run --rm migrate info \
-    && "${COMPOSE_BASE[@]}" --profile migrate run --rm migrate validate
-}
-db_privilegios() {
-  "${COMPOSE_DEV[@]}" run --rm --no-deps --build \
-    -v ./db/tests/app-privileges.mjs:/repo/apps/api/scripts/app-privileges.mjs:ro \
-    api node scripts/app-privileges.mjs
-}
-db_progresso() {
-  "${COMPOSE_DEV[@]}" run --rm --no-deps \
-    -v ./db/tests/progress-model.mjs:/repo/apps/api/scripts/progress-model.mjs:ro \
-    api node scripts/progress-model.mjs
-}
+# Postgres EFEMERO e isolado (projeto compose cifrai-dbtest, volume proprio, sem porta publicada, senhas aleatorias
+# descartadas no fim): nunca toca no banco do stack dev. Nada de .env lido; o compose o le so por interpolacao.
+DB_PROJETO=cifrai-dbtest
+DB_SUBIU=0
+COMPOSE_DBTEST=(docker compose -p "$DB_PROJETO" -f compose.yaml -f compose.dev.yaml -f infra/compose.dbtest.yaml)
 
-db_auth() {
-  "${COMPOSE_DEV[@]}" run --rm --no-deps -e RUN_DB_TESTS=1 \
-    api pnpm exec vitest run src/routes/auth.integration.test.ts
+db_ambiente() {
+  : "${DB_ADMIN_PW:=$(openssl rand -hex 16)}"
+  : "${DB_MIG_PW:=$(openssl rand -hex 16)}"
+  : "${DB_APP_PW:=$(openssl rand -hex 16)}"
+  export DB_ADMIN_PW DB_MIG_PW DB_APP_PW
+}
+dbcompose() {
+  db_ambiente
+  POSTGRES_PASSWORD="$DB_ADMIN_PW" PG_MIG_PASSWORD="$DB_MIG_PW" PG_APP_PASSWORD="$DB_APP_PW" \
+    SESSION_SECRET="${DB_SESSION_SECRET:-$(printf 'dbtest-%s' "$DB_APP_PW$DB_MIG_PW")}" \
+    "${COMPOSE_DBTEST[@]}" "$@"
+}
+derrubar_db() {
+  if [ "$DB_SUBIU" -eq 1 ]; then
+    echo
+    echo "==> Derrubando o Postgres efemero (down -v)..."
+    dbcompose down -v --remove-orphans >/dev/null 2>&1 \
+      && echo "Postgres efemero removido." || echo "AVISO: falha ao remover o projeto $DB_PROJETO."
+    DB_SUBIU=0
+  fi
+}
+db_subir() {
+  DB_SUBIU=1
+  dbcompose up -d --build --wait postgres
+}
+db_flyway() {
+  dbcompose --profile migrate run --rm migrate migrate \
+    && dbcompose --profile migrate run --rm migrate info \
+    && dbcompose --profile migrate run --rm migrate validate
+}
+db_node() { # db_node <script em db/tests>
+  dbcompose run --rm --no-deps \
+    -e PGHOST=postgres -e PGPORT=5432 -e PGUSER=cifrai_app -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" \
+    -v "./db/tests/$1.mjs:/repo/apps/api/scripts/$1.mjs:ro" \
+    api node "scripts/$1.mjs"
+}
+db_privilegios() { db_node app-privileges; }
+db_progresso() { db_node progress-model; }
+db_integracao() {
+  dbcompose run --rm --no-deps -e RUN_DB_TESTS=1 \
+    api pnpm exec vitest run src/routes/auth.integration.test.ts src/routes/progress.integration.test.ts
 }
 
 # ---------- pipeline ----------
@@ -233,10 +263,12 @@ fi
 
 if [ "$COM_DB" -eq 1 ] && [ "$FALHOU" -eq 0 ]; then
   if motivo="$(requisito_docker)"; then
-    etapa "db flyway info/validate" db_flyway
+    etapa "db postgres efemero" db_subir
+    [ "$FALHOU" -ne 0 ] || etapa "db flyway migrate/validate" db_flyway
     [ "$FALHOU" -ne 0 ] || etapa "db app-privileges" db_privilegios
     [ "$FALHOU" -ne 0 ] || etapa "db progress-model" db_progresso
-    [ "$FALHOU" -ne 0 ] || etapa "db auth (integracao)" db_auth
+    [ "$FALHOU" -ne 0 ] || etapa "db integracao da API" db_integracao
+    derrubar_db
   else
     pular "db" "$motivo"
   fi

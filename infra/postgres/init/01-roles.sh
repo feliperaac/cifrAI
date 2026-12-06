@@ -1,14 +1,29 @@
 #!/bin/sh
 # Executado pelo entrypoint do postgres SOMENTE em volume vazio (initdb).
 # Senhas vem do ambiente; nada hardcoded. Mudar senha depois: ALTER ROLE (ver runbook).
+# INIT_ENV=production: recusa senhas placeholder (CHANGE_ME*, dev_*) e vazias, para nao criar um banco de prod com senha publica.
 set -eu
 
 : "${PG_MIG_PASSWORD:?defina PG_MIG_PASSWORD}"
 : "${PG_APP_PASSWORD:?defina PG_APP_PASSWORD}"
 
-# As senhas passam como variaveis do psql (:'var' escapa como literal), nunca por interpolacao de shell no SQL.
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
-  -v mig_pw="$PG_MIG_PASSWORD" -v app_pw="$PG_APP_PASSWORD" <<'SQL'
+if [ "${INIT_ENV:-}" = "production" ]; then
+  for nome in POSTGRES_PASSWORD PG_MIG_PASSWORD PG_APP_PASSWORD; do
+    valor="$(printenv "$nome" || true)"
+    case "$valor" in
+      "" | [Cc][Hh][Aa][Nn][Gg][Ee]_[Mm][Ee]* | dev_*)
+        echo "ERRO: INIT_ENV=production e $nome esta vazia ou e um placeholder (CHANGE_ME*/dev_*). Defina uma senha forte (openssl rand -base64 24)." >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
+# As senhas NAO vao em argv (visivel em /proc/<pid>/cmdline e `ps`): o psql as le do ambiente com \getenv (PG15+)
+# e :'var' as escapa como literal SQL. Nada de interpolacao de shell no SQL.
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+\getenv mig_pw PG_MIG_PASSWORD
+\getenv app_pw PG_APP_PASSWORD
 CREATE ROLE cifrai_mig LOGIN PASSWORD :'mig_pw'
   NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
 CREATE ROLE cifrai_app LOGIN PASSWORD :'app_pw'
@@ -29,6 +44,11 @@ ALTER ROLE cifrai_app SET statement_timeout = '15s';
 ALTER ROLE cifrai_app SET lock_timeout = '5s';
 ALTER ROLE cifrai_app SET idle_in_transaction_session_timeout = '30s';
 SQL
+
+# Large objects (ver lib/lo-hardening.sql): template1 (bancos futuros/restaurados herdam) e cifrai.
+for db in template1 cifrai; do
+  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$db" -f /docker-entrypoint-initdb.d/lib/lo-hardening.sql
+done
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname cifrai <<'SQL'
 -- Ninguem cria objetos no schema public.

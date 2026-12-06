@@ -1,6 +1,8 @@
 # Proxy unico: web em "/" e api em "/api/*" (prefixo removido).
-# SITE_ADDRESS: "localhost" em dev (tls internal); em prod use o dominio real
-# e remova "tls internal" via compose.prod (certificado automatico).
+# SITE_ADDRESS: "localhost" em dev; em prod o dominio real.
+# TLS_MODE: "internal" (padrao: CA interna do Caddy, o caso atras do tunel Cloudflare, onde o ACME publico
+# nao alcanca o Caddy) ou um e-mail de contato (ex.: ops@exemplo.com) para certificado automatico Let's Encrypt
+# (so com o dominio apontando direto para a VM e 80/443 abertas). Ver docs/runbooks/deploy.md.
 # Cabecalhos: a API ja envia nosniff, Referrer-Policy, CSP e CORP; o Caddy usa "?" (so define se ausente).
 {
 	admin localhost:2019
@@ -15,7 +17,7 @@
 }
 
 {$SITE_ADDRESS:localhost} {
-	tls internal
+	tls {$TLS_MODE:internal}
 	encode zstd gzip
 
 	handle_path /api/* {

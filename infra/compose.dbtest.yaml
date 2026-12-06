@@ -7,3 +7,10 @@ services:
     ports: !reset []
   web:
     ports: !reset []
+
+# Sub-rede propria: a do compose base (172.31.250.0/24) colide com a do stack dev quando ele esta no ar.
+networks:
+  internal:
+    ipam:
+      config: !override
+        - subnet: 172.31.249.0/24

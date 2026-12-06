@@ -129,6 +129,8 @@ ALTER ROLE cifrai_mig IN DATABASE :"db" SET search_path = cifrai;
 SQL
 
 ADMDB=("${PGX[@]}" psql -X -q -v ON_ERROR_STOP=1 -U cifrai_admin -d "$ALVO")
+# pg_proc nao vai no dump: o banco recriado volta com os EXECUTE de large objects abertos a PUBLIC.
+"${ADMDB[@]}" <"$RAIZ/infra/postgres/init/lib/lo-hardening.sql"
 SEM_ACESSO="$("${ADMDB[@]}" -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = 'cifrai' AND tablename <> 'flyway_schema_history' AND NOT has_table_privilege('cifrai_app', format('%I.%I', schemaname, tablename), 'SELECT')")"
 [ "$SEM_ACESSO" = "0" ] || die "$SEM_ACESSO tabela(s) sem SELECT para cifrai_app apos o restore (ACLs incoerentes)"
 echo "==> contagem de linhas por tabela (schema cifrai) em $ALVO:"

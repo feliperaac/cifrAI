@@ -159,6 +159,10 @@ check(
   foreign.length === 0,
   JSON.stringify(foreign),
 );
+// Large objects escapam do GRANT por tabela e do pg_dump --no-large-objects; a app nao os usa (infra/postgres/init/lib/lo-hardening.sql).
+await expectErr('lo_from_bytea negado ao app', "SELECT lo_from_bytea(0, 'x'::bytea)", [], '42501');
+await expectErr('lo_create negado ao app', 'SELECT lo_create(0)', [], '42501');
+await expectErr('lo_creat negado ao app', 'SELECT lo_creat(-1)', [], '42501');
 await expectErr('SELECT em pg_authid negado', 'SELECT 1 FROM pg_authid', [], '42501');
 const otherDb = await client.query(
   `SELECT datname FROM pg_database WHERE datallowconn AND has_database_privilege(datname, 'CONNECT') ORDER BY 1`,

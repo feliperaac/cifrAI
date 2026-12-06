@@ -1,8 +1,18 @@
 # ADR-0007: Suíte de administração web e exclusão de conta pelo usuário
 
-Status: proposto (desenho da F1-26 e da F1-27; nada implementado). Sem segunda opinião do Gemini: o MCP respondeu 404/503 em todas as tentativas (ver VL-0057); revalidar antes de aceitar.
+Status: aceito em 2026-12-06 (decisões do usuário abaixo; a segunda opinião do Gemini está na última seção). Implementação ainda não começou.
 Data: 2026-12-06
 Relacionados: ADR-0002 (log de eventos, projeções, convidado; este ADR emenda o protocolo de sync), ADR-0004 (sessão, CSRF, rate limit), ADR-0005 (papéis do banco), ADR-0006 (Google, idade, consentimento), F5-06 (LGPD, privacidade), F1-26, F1-27
+
+## Decisões finais de 2026-12-06 (prevalecem sobre o texto abaixo em caso de conflito)
+
+Tomadas pelo usuário depois da segunda opinião do Gemini ("sigo com seus pontos"):
+
+1. **Começar na mesma API, sem serviço nem origem separados.** O admin vira um plugin Fastify com prefixo próprio (`/admin-api`) dentro da API atual, com cookie, sessão, TOTP e rate limit próprios, e o front admin como segunda entrada do Vite (rota não listada, sem service worker, fora do precache, `noindex`, CSP estrita). A proteção de borda é o Cloudflare Access, obrigatório em produção. O serviço `admin-api` em origem separada (`admin.<domínio>`) continua como evolução futura e deve ser fácil de extrair: o plugin não pode importar nada da camada de usuário além de módulos compartilhados. A fatia de Compose/Caddy (F1-26.7) encolhe de acordo.
+2. **Banco: manter o papel `cifrai_backoffice` e as funções `SECURITY DEFINER`**, porque só elas garantem ação e auditoria na mesma transação. Regras obrigatórias: `SET search_path = pg_catalog, pg_temp` em toda função, objetos sempre qualificados com esquema, nenhum SQL dinâmico, `REVOKE ALL ... FROM PUBLIC` e `GRANT EXECUTE` só ao `cifrai_backoffice`, e teste automatizado que falha se uma função DEFINER não fixar o `search_path`. RLS não substitui, mas pode complementar nas views.
+3. **Reset de progresso sem perda de eventos offline:** o `sync` recusado por `PROGRESS_RESET` não descarta o que o cliente produziu offline. O servidor guarda esses eventos em `progress_events_archive` com a marca `orphaned_by_reset`, e o cliente só limpa cache e fila depois da confirmação do servidor. Se o reset for desfeito, os órfãos entram na conciliação.
+4. **LGPD:** o `deletion_ledger` guarda `HMAC(user_id, segredo rotacionável)`, nunca o UUID; depois da exclusão, o payload bruto da auditoria é expurgado e fica só a ação abstrata (base: exercício regular de direitos, LGPD art. 7º, VI). Os prazos (90 dias de logs, 5 anos de auditoria, 30 dias de backup) seguem como proposta até validação jurídica (F5-06).
+5. **Hash encadeado da auditoria: mantido**, além do `REVOKE` e do gatilho, e conferido no backup. A exportação diária da auditoria para armazenamento imutável fica como melhoria opcional.
 
 ## Contexto
 
@@ -139,3 +149,16 @@ Regras comuns: motivo obrigatório (10 a 500 caracteres), step-up TOTP ≤ 5 min
 ## Segunda opinião (Gemini)
 
 **Não obtida.** Cinco tentativas pelo MCP em 2026-12-06 (modelos `gemini-2.5-pro`, `gemini-2.5-flash` e `gemini-2.0-flash`: 404, descontinuados; `gemini-3.8-flash`: 503, alta demanda). O briefing sanitizado ficou pronto (estrutura, sem segredos, hosts, IPs nem dados pessoais). Pendência: repetir a consulta antes de mudar o status para "aceito", com foco em: custo/benefício do container separado para um mantenedor; hash encadeado vs só gatilho; brechas do reset com clientes offline; LGPD do ledger e da auditoria após a exclusão; armadilhas de `SECURITY DEFINER`.
+
+### Segunda opinião obtida (2026-12-06, `gemini-3.8-flash`, briefing sanitizado)
+
+Entrada para a decisão, não decisão: nada abaixo foi adotado ainda.
+
+1. **Serviço e origem separados:** custo alto para um só mantenedor (CORS, roteamento duplo, build duplicado do Vite). Alternativa: rotas `/admin` na mesma API, protegidas na borda por Cloudflare Access ou VPN (Tailscale com mTLS).
+2. **Hash encadeado:** exagero; quebra em restauração pontual e não protege contra superusuário. Alternativa: `REVOKE` + gatilho e exportação diária dos logs para armazenamento imutável (WORM).
+3. **Reset com cliente offline:** o cliente apagar a fila local perde trabalho legítimo de forma irreversível. Alternativa: o servidor guarda os eventos offline recusados em arquivo, com marca `orphaned_by_reset`, permitindo conciliar se o reset for desfeito.
+4. **LGPD:** auditoria com IP e payload por 5 anos fere a minimização; um ledger com UUID reidentifica após restaurar backup antigo. Alternativa: ledger com HMAC do `user_id` (segredo rotacionado) e expurgo do payload bruto da auditoria após a exclusão, mantendo só a ação abstrata (base: exercício regular de direitos, LGPD art. 7º, VI).
+5. **`SECURITY DEFINER`:** exige `SET search_path = pg_catalog, pg_temp` e nada de SQL dinâmico. Alternativa: papéis limitados e Row-Level Security, sem funções DEFINER.
+
+**Avaliação do agente principal:** os itens 1 e 5 são trade-offs reais a decidir pelo usuário (1 reduz custo operacional e perde isolamento de origem; 5 perde a atomicidade ação+auditoria na mesma transação, que o ADR hoje garante). O item 3 é um achado útil (evita perda de dados) e o item 4 é compatível com o ADR e deve ser incorporado. O item 2 é opinião: o hash só detecta adulteração por quem tem privilégio, o que o gatilho sozinho não detecta.
+

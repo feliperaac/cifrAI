@@ -729,3 +729,18 @@
 - **Segunda opinião:** NÃO obtida. MCP do Gemini: `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.0-flash` → 404 (descontinuados); `gemini-3.8-flash` → 503 (alta demanda) em 2 tentativas. Briefing enviado só com estrutura sanitizada (sem segredos, hosts, IPs nem dados pessoais). Pendência: repetir antes de aceitar o ADR.
 - **Comandos executados:** nenhum gate (só documentação).
 - **NÃO VERIFICADO:** qualquer implementação; se `admin.localhost` funciona com o certificado interno do Caddy no navegador do usuário; se o túnel Cloudflare/Access aceita o hostname admin; viabilidade do replay de projeções (não existe função de rebuild hoje); custo de RAM do container extra; prazos de retenção (90 dias de logs, 5 anos de auditoria, 30 dias de backup) sem validação jurídica; revisão do `security-reviewer`.
+
+## VL-0058 — F1-26.0: segunda opinião do Gemini sobre o ADR-0007
+- **Data:** 2026-12-06 (fuso de referência: America/Rio_Branco)
+- **Tarefa:** F1-26.0 (parcial). `list_models` mostrou `gemini-3.8-flash` ativo; `generate_text` nele respondeu (os 2.x seguem com 404 desde o VL-0057).
+- **Enviado ao MCP:** só a estrutura do desenho (resumo em texto), sem segredos, hosts, IPs, dados pessoais nem código.
+- **Resultado:** 5 pontos de crítica anexados ao ADR-0007 com a avaliação do agente principal; status do ADR segue "proposto".
+- **Também verificado:** CI da `main` no push do E2E (commit `ece6935`): `completed success`, 3m36s (resolve o "NÃO VERIFICADO" do VL-0056 sobre o job no GitHub e o limite de 25 min).
+- **NÃO VERIFICADO:** a qualidade das recomendações do Gemini (uma só consulta, modelo "flash", sem leitura do código); nenhuma decisão tomada; nada commitado desta entrada.
+
+## VL-0059 — ADR-0007 aceito: decisões do usuário sobre a suíte de administração
+- **Data:** 2026-12-06 (fuso de referência: America/Rio_Branco)
+- **Tarefa:** F1-26.0 (fechada). O usuário respondeu "sigo com seus pontos" às duas decisões em aberto.
+- **Registrado no ADR-0007** (seção "Decisões finais", que prevalece sobre o texto antigo): plugin admin na mesma API com Cloudflare Access obrigatório em prod; `SECURITY DEFINER` mantido com `search_path` fixo e teste que o exige; eventos offline órfãos no reset; ledger com HMAC; hash encadeado mantido. Fatias F1-26.6 e F1-26.7 reescritas no `task_state.md`.
+- **Comandos executados:** `prettier --check` dos três arquivos (abaixo).
+- **NÃO VERIFICADO:** o corpo antigo do ADR ainda descreve o serviço `admin-api` separado e a origem `admin.<domínio>` em várias seções (a seção de decisões finais prevalece, mas o texto não foi reescrito por inteiro); nenhuma implementação; prazos de retenção sem validação jurídica.

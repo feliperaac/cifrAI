@@ -40,3 +40,5 @@
 - **Próximas (ordem):** F1-21 (endurecimento da auth, antes da F1-08), F1-08 (endpoints currículo/progresso/sync), F1-10 (SM-2), F1-11 (outbox/sync sobre o `EventStore`), F1-03 (Fretboard; o `FretboardInput` da F1-05 já existe), F1-15 (quizzes de identificar acorde, só com go-ahead; parte do schema já feita), F1-12 (E2E Playwright com projetos mobile 360×640 e desktop 1280×800, ADR-0003). Depois F2 (conteúdo, base Carlevaro/Tárrega, pizzicato na F2-06), F3 (áudio), F4 (APK), F5 (produção, F5-06 LGPD/auth).
 
 - [x] F1-12 `qa-validator` E2E Playwright (mobile 360×640 e desktop 1280×800) do fluxo abrir → lição → XP → meta/streak (VL-0055). Pendente: rodar na CI e no `pnpm validate`.
+
+- [x] F1-26.0 Segunda opinião do Gemini obtida e decisões tomadas em 2026-12-06 (VL-0058, VL-0059): admin como plugin na mesma API com Cloudflare Access (serviço separado fica para depois), `SECURITY DEFINER` mantido com `search_path` fixo, eventos offline órfãos guardados no reset, ledger com HMAC, hash encadeado mantido; ADR-0007 "aceito"; validar prazos de retenção (90 dias logs, 5 anos auditoria, 30 dias backup) com a F5-06

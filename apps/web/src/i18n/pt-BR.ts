@@ -180,6 +180,36 @@ export const messages = {
   'account.error.offline': 'Sem conexão. Conecte-se e tente de novo.',
   'account.error.generic': 'Algo deu errado. Tente de novo em instantes.',
   'account.error.validation': 'Confira os dados e tente de novo.',
+  'account.field.birthDate': 'Data de nascimento',
+  'account.field.birthDateHint': 'Só para conferir a idade mínima. Não aparece no seu perfil.',
+  'account.field.guardian': 'Tenho autorização do meu responsável legal para criar esta conta',
+  'account.field.guardianHint': 'Por ter menos de 18 anos, precisamos dessa autorização.',
+  'account.field.googleEmail': 'E-mail da conta Google',
+  'account.error.birthRequired': 'Informe sua data de nascimento.',
+  'account.error.birthInvalid': 'Essa data de nascimento não é válida.',
+  'account.error.birthFuture': 'A data de nascimento não pode ser no futuro.',
+  'account.error.underage':
+    'O CifrAI exige 13 anos ou mais para criar conta. Quando você completar 13, será bem-vindo.',
+  'account.error.guardianRequired': 'Marque a autorização do responsável legal para criar a conta.',
+  'account.error.googleToken': 'Não conseguimos confirmar sua conta Google. Tente de novo.',
+  'account.error.googleUnavailable':
+    'O Google não respondeu agora. Tente de novo em instantes ou use e-mail e senha.',
+  'account.error.googleNotConfigured':
+    'Entrar com o Google não está disponível agora. Use e-mail e senha.',
+  'account.error.googleEmailTaken':
+    'Já existe uma conta com este e-mail. Entre com e-mail e senha.',
+  'account.error.signupExpired':
+    'O tempo para completar o cadastro acabou. Toque em "Continuar com o Google" para recomeçar.',
+  'account.google.continue': 'Continuar com o Google',
+  'account.google.orEmail': 'ou use e-mail e senha',
+  'account.google.offline': 'Sem conexão: o login com o Google volta quando você estiver online.',
+  'account.google.scriptFailed':
+    'Não foi possível carregar o login do Google (bloqueio ou falta de rede). E-mail e senha continuam funcionando.',
+  'account.google.working': 'Entrando com o Google…',
+  'account.googleComplete.title': 'Complete seu cadastro',
+  'account.googleComplete.description': 'Falta pouco. Confirme seu nome e sua data de nascimento.',
+  'account.googleComplete.submit': 'Criar conta',
+  'account.googleComplete.cancel': 'Voltar',
   'account.otherPending.title': 'Este aparelho tem progresso de outra conta',
   'account.otherPending.body':
     'Há {n} registros de outra conta que ainda não foram enviados. Se você continuar, eles serão apagados deste aparelho.',

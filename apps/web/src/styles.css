@@ -1618,3 +1618,46 @@ body {
   color: var(--color-danger);
   font-weight: 700;
 }
+
+.field__hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.check {
+  display: flex;
+  min-height: var(--space-tap);
+  align-items: center;
+  gap: var(--space-3);
+  font-weight: 700;
+}
+
+.check__input {
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: none;
+  accent-color: var(--color-primary);
+}
+
+.google-slot {
+  display: flex;
+  min-height: 2.75rem;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.google-slot__button {
+  display: flex;
+  width: 100%;
+  min-height: 2.75rem;
+  justify-content: center;
+}
+
+.google-divider {
+  margin: 0;
+  color: var(--color-text-muted);
+  text-align: center;
+  font-size: 0.875rem;
+}

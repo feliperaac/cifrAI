@@ -1,25 +1,20 @@
 import { EmailSchema, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@cifrai/shared';
-import type { AuthUser } from '@cifrai/shared';
-import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
-import { t, tp, type MessageKey } from '../i18n';
+import { t, type MessageKey } from '../i18n';
 import { getSyncRuntime } from '../sync/runtime';
-import {
-  cancelSignIn,
-  completeAuth,
-  discardOtherAccountAndEnter,
-  type AuthOutcome,
-} from './accountActions';
+import { AgeFields } from './AgeFields';
+import { ageBand, validateAge, type AgeErrors } from './ageGate';
 import { authErrorKey } from './authErrors';
-import { ClaimPrompt } from './ClaimPrompt';
+import { GoogleButton } from './GoogleButton';
+import { setGoogleSignup } from './googleSignupStore';
 import { TextField } from './TextField';
+import { useAuthCompletion } from './useAuthCompletion';
 
 type Flow = 'login' | 'register';
-type Stage =
-  { kind: 'form' } | { kind: 'other-pending'; user: AuthUser; pending: number } | { kind: 'claim' };
 
-interface FieldErrors {
+interface FieldErrors extends AgeErrors {
   email?: MessageKey;
   password?: MessageKey;
 }
@@ -36,32 +31,47 @@ function validate(flow: Flow, email: string, password: string): FieldErrors {
   return errors;
 }
 
+/** Recado passado por navegação (ex.: o cadastro pelo Google expirou); nunca carrega dados pessoais. */
+function useRouteNotice(): MessageKey | null {
+  const { state } = useLocation() as { state: { notice?: unknown } | null };
+  return state?.notice === 'signupExpired' ? 'account.error.signupExpired' : null;
+}
+
 export function AuthPage({ flow }: { flow: Flow }) {
   const navigate = useNavigate();
+  const notice = useRouteNotice();
+  const { view, enter } = useAuthCompletion();
+  const formRef = useRef<HTMLFormElement>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [birthDate, setBirthDate] = useState('');
+  const [consent, setConsent] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [focusTick, setFocusTick] = useState(0);
   const [formError, setFormError] = useState<MessageKey | null>(null);
   const [busy, setBusy] = useState(false);
-  const [stage, setStage] = useState<Stage>({ kind: 'form' });
 
-  const goHome = () => navigate('/', { replace: true });
-  const handle = (outcome: AuthOutcome) => {
-    if (outcome.kind === 'other-account-pending') return false;
-    if (outcome.guestPending > 0) setStage({ kind: 'claim' });
-    else goHome();
-    return true;
-  };
+  // Foco no primeiro campo inválido depois que os erros foram pintados.
+  useEffect(() => {
+    if (focusTick === 0) return;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [focusTick]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
-    const errors = validate(flow, email, password);
+    const errors: FieldErrors = {
+      ...validate(flow, email, password),
+      ...(flow === 'register' ? validateAge(birthDate, consent) : {}),
+    };
     setFieldErrors(errors);
     setFormError(null);
-    if (errors.email !== undefined || errors.password !== undefined) return;
+    if (Object.keys(errors).length > 0) {
+      setFocusTick((n) => n + 1);
+      return;
+    }
     setBusy(true);
     try {
       const { api } = getSyncRuntime();
@@ -72,13 +82,12 @@ export function AuthPage({ flow }: { flow: Flow }) {
           : await api.register({
               email,
               password,
+              birthDate,
+              ...(ageBand(birthDate) === 'minor' ? { guardianConsent: true } : {}),
               ...(trimmedName === '' ? {} : { displayName: trimmedName }),
             });
       setPassword('');
-      const outcome = await completeAuth(session.user);
-      if (!handle(outcome) && outcome.kind === 'other-account-pending') {
-        setStage({ kind: 'other-pending', user: session.user, pending: outcome.pending });
-      }
+      await enter(session.user);
     } catch (err) {
       setFormError(authErrorKey(err, flow));
     } finally {
@@ -86,58 +95,28 @@ export function AuthPage({ flow }: { flow: Flow }) {
     }
   };
 
-  if (stage.kind === 'claim') {
-    return (
-      <div className="flex flex-col gap-4 py-4">
-        <ClaimPrompt onFinish={goHome} />
-      </div>
-    );
-  }
+  const onGoogleCredential = async (credential: string) => {
+    if (busy) return;
+    setBusy(true);
+    setFormError(null);
+    try {
+      const result = await getSyncRuntime().api.googleLogin({ credential });
+      if (result.status === 'authenticated') await enter(result.user);
+      else {
+        setGoogleSignup({ signupToken: result.signupToken, profile: result.profile });
+        navigate('/cadastro/google');
+      }
+    } catch (err) {
+      setFormError(authErrorKey(err, 'google'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  if (stage.kind === 'other-pending') {
-    const { user, pending } = stage;
-    return (
-      <section aria-labelledby="page-title" className="flex flex-col gap-3 py-4">
-        <h1 id="page-title" className="font-display text-2xl font-extrabold">
-          {t('account.otherPending.title')}
-        </h1>
-        <p role="alert" className="m-0">
-          {tp('account.otherPending.body', { n: pending })}
-        </p>
-        <Button
-          fullWidth
-          loading={busy}
-          onClick={() => {
-            setBusy(true);
-            void discardOtherAccountAndEnter(user)
-              .then((outcome) => {
-                if (!handle(outcome)) setFormError('account.error.generic');
-              })
-              .catch(() => setFormError('account.error.generic'))
-              .finally(() => setBusy(false));
-          }}
-        >
-          {t('account.otherPending.discard')}
-        </Button>
-        <Button
-          variant="secondary"
-          fullWidth
-          onClick={() => {
-            void cancelSignIn().then(() => setStage({ kind: 'form' }));
-          }}
-        >
-          {t('account.otherPending.cancel')}
-        </Button>
-        {formError !== null && (
-          <p role="alert" className="field__error">
-            {t(formError)}
-          </p>
-        )}
-      </section>
-    );
-  }
+  if (view !== null) return view;
 
   const isLogin = flow === 'login';
+  const underage = !isLogin && ageBand(birthDate) === 'under';
   return (
     <section aria-labelledby="page-title" className="flex flex-col gap-3 py-4">
       <h1 id="page-title" className="font-display text-2xl font-extrabold">
@@ -146,7 +125,19 @@ export function AuthPage({ flow }: { flow: Flow }) {
       <p className="m-0 text-muted">
         {t(isLogin ? 'account.login.description' : 'account.register.description')}
       </p>
-      <form noValidate onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
+      {notice !== null && (
+        <p role="alert" className="field__error">
+          <span aria-hidden="true">! </span>
+          {t(notice)}
+        </p>
+      )}
+      <GoogleButton onCredential={(c) => void onGoogleCredential(c)} disabled={busy} />
+      <form
+        ref={formRef}
+        noValidate
+        onSubmit={(e) => void submit(e)}
+        className="flex flex-col gap-4"
+      >
         {!isLogin && (
           <TextField
             label={t('account.field.displayName')}
@@ -182,13 +173,22 @@ export function AuthPage({ flow }: { flow: Flow }) {
             </Button>
           }
         />
+        {!isLogin && (
+          <AgeFields
+            birthDate={birthDate}
+            onBirthDate={setBirthDate}
+            consent={consent}
+            onConsent={setConsent}
+            errors={fieldErrors}
+          />
+        )}
         {formError !== null && (
           <p role="alert" className="field__error">
             <span aria-hidden="true">! </span>
             {t(formError)}
           </p>
         )}
-        <Button type="submit" fullWidth loading={busy}>
+        <Button type="submit" fullWidth loading={busy} disabled={underage}>
           {t(isLogin ? 'account.login.submit' : 'account.register.submit')}
         </Button>
       </form>

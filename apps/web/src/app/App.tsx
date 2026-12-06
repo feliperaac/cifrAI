@@ -1,12 +1,17 @@
 import { lazy, Suspense } from 'react';
 import { Route, Routes } from 'react-router-dom';
-import { AuthPage } from '../account/AuthPage';
 import { AppLayout } from '../components/AppLayout';
 import LessonPage from '../pages/LessonPage';
 import NotFoundPage from '../pages/NotFoundPage';
 import PathPage from '../pages/PathPage';
 import ProfilePage from '../pages/ProfilePage';
 import TunerPage from '../pages/TunerPage';
+
+// Telas de conta em chunk próprio: o carregamento do script do Google nunca roda fora delas.
+const AuthPage = lazy(() => import('../account/AuthPage').then((m) => ({ default: m.AuthPage })));
+const GoogleCompletePage = lazy(() =>
+  import('../account/GoogleCompletePage').then((m) => ({ default: m.GoogleCompletePage })),
+);
 
 // Só existe em dev: o import dinâmico sai do bundle de produção (import.meta.env.DEV vira false).
 const ChordGalleryPage = import.meta.env.DEV
@@ -21,8 +26,30 @@ export function App() {
         <Route index element={<PathPage />} />
         <Route path="afinador" element={<TunerPage />} />
         <Route path="perfil" element={<ProfilePage />} />
-        <Route path="entrar" element={<AuthPage flow="login" />} />
-        <Route path="cadastro" element={<AuthPage flow="register" />} />
+        <Route
+          path="entrar"
+          element={
+            <Suspense fallback={null}>
+              <AuthPage flow="login" />
+            </Suspense>
+          }
+        />
+        <Route
+          path="cadastro"
+          element={
+            <Suspense fallback={null}>
+              <AuthPage flow="register" />
+            </Suspense>
+          }
+        />
+        <Route
+          path="cadastro/google"
+          element={
+            <Suspense fallback={null}>
+              <GoogleCompletePage />
+            </Suspense>
+          }
+        />
         {ChordGalleryPage !== null && (
           <Route
             path="dev/acordes"

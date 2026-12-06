@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,9 @@ async function fill(email: string, password: string) {
   await user.type(screen.getByLabelText(/^Senha/), password);
   return user;
 }
+
+const setBirth = (value: string) =>
+  fireEvent.change(screen.getByLabelText(t('account.field.birthDate')), { target: { value } });
 
 describe('AuthPage login', () => {
   it('valida no cliente sem chamar a API', async () => {
@@ -149,12 +152,14 @@ describe('AuthPage cadastro', () => {
     setupRuntime({ register });
     renderAuth('register');
     const user = await fill('ana@example.invalid', 'violao-no-colo-123');
+    setBirth('1990-05-10');
     await user.type(screen.getByLabelText(t('account.field.displayName')), '  Ana  ');
     await user.click(screen.getByRole('button', { name: t('account.register.submit') }));
     expect(await screen.findByText('home')).toBeInTheDocument();
     expect(register).toHaveBeenCalledWith({
       email: 'ana@example.invalid',
       password: 'violao-no-colo-123',
+      birthDate: '1990-05-10',
       displayName: 'Ana',
     });
   });
@@ -167,6 +172,7 @@ describe('AuthPage cadastro', () => {
     setupRuntime({ register });
     renderAuth('register');
     const user = await fill('ana@example.invalid', 'violao-no-colo-123');
+    setBirth('1990-05-10');
     await user.click(screen.getByRole('button', { name: t('account.register.submit') }));
     expect(await screen.findByRole('alert')).toHaveTextContent(t('account.error.registerFailed'));
     await user.click(screen.getByRole('button', { name: t('account.register.submit') }));

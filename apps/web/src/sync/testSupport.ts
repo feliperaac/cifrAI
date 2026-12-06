@@ -113,6 +113,9 @@ export function fakeApi(
     curriculum: () => Promise.resolve(null),
     register: () => Promise.reject(new Error('fakeApi: register não configurado')),
     login: () => Promise.reject(new Error('fakeApi: login não configurado')),
+    providers: () => Promise.resolve({ google: null }),
+    googleLogin: () => Promise.reject(new Error('fakeApi: googleLogin não configurado')),
+    googleComplete: () => Promise.reject(new Error('fakeApi: googleComplete não configurado')),
     logout: () => Promise.resolve(),
     me: () => Promise.reject(new Error('fakeApi: me não configurado')),
   };

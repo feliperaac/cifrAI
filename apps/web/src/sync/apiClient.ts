@@ -1,14 +1,18 @@
 import {
   AuthSessionResponseSchema,
   CurriculumResponseSchema,
+  GoogleAuthResponseSchema,
   MeResponseSchema,
   ProgressResponseSchema,
+  ProvidersResponseSchema,
   ReviewDueResponseSchema,
   SyncResponseSchema,
   type AuthSessionResponse,
   type CurriculumResponse,
+  type GoogleAuthResponse,
   type MeResponse,
   type ProgressResponse,
+  type ProvidersResponse,
   type ReviewDueResponse,
   type SyncRequest,
   type SyncResponse,
@@ -46,8 +50,21 @@ export interface ApiClient {
     email: string;
     password: string;
     displayName?: string;
+    /** `YYYY-MM-DD`; o servidor decide a idade mínima (ADR-0006). */
+    birthDate: string;
+    guardianConsent?: boolean;
   }): Promise<AuthSessionResponse>;
   login(input: { email: string; password: string }): Promise<AuthSessionResponse>;
+  /** Provedores de login habilitados (`google: null` = esconder o botão). */
+  providers(): Promise<ProvidersResponse>;
+  /** `credential` é o ID token do Google: só trafega daqui para a API, nunca é guardado. */
+  googleLogin(input: { credential: string }): Promise<GoogleAuthResponse>;
+  googleComplete(input: {
+    signupToken: string;
+    birthDate: string;
+    displayName?: string;
+    guardianConsent?: boolean;
+  }): Promise<GoogleAuthResponse>;
   /** 204; idempotente no servidor. */
   logout(): Promise<void>;
   /** `ApiError` 401 = sem sessão válida. */
@@ -179,6 +196,15 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       authCall('/v1/auth/register', { method: 'POST', body: input }, AuthSessionResponseSchema),
     login: (input) =>
       authCall('/v1/auth/login', { method: 'POST', body: input }, AuthSessionResponseSchema),
+    providers: () => authCall('/v1/auth/providers', { method: 'GET' }, ProvidersResponseSchema),
+    googleLogin: (input) =>
+      authCall('/v1/auth/google', { method: 'POST', body: input }, GoogleAuthResponseSchema),
+    googleComplete: (input) =>
+      authCall(
+        '/v1/auth/google/complete',
+        { method: 'POST', body: input },
+        GoogleAuthResponseSchema,
+      ),
     async logout() {
       await authCall('/v1/auth/logout', { method: 'POST' }, noBody);
     },

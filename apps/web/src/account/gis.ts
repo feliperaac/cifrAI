@@ -10,7 +10,7 @@ export interface GisButtonOptions {
   theme: 'outline';
   size: 'large';
   text: 'continue_with';
-  shape: 'rectangular';
+  shape: 'rectangular' | 'pill';
   logo_alignment: 'left';
   width: number;
   locale: string;

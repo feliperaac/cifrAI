@@ -1,12 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { t } from '../i18n';
 import { ApiError } from '../sync/apiClient';
 import { authUser, setupRuntime } from './accountTestSupport';
 import { AuthPage } from './AuthPage';
 import { GIS_SRC, type GisCredentialResponse } from './gis';
+import { resetGoogleProvidersCache } from './GoogleButton';
 import { GoogleCompletePage } from './GoogleCompletePage';
 import { clearGoogleSignup, googleSignupStore } from './googleSignupStore';
 
@@ -66,6 +67,11 @@ function renderApp(initial = '/entrar') {
 }
 
 const providersWithGoogle = () => Promise.resolve({ google: { clientId: 'client-123.apps' } });
+
+beforeEach(() => {
+  // O botao guarda o resultado de /providers na sessao do SPA: cada caso comeca limpo.
+  resetGoogleProvidersCache();
+});
 
 afterEach(() => {
   delete window.google;

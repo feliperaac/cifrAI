@@ -1642,7 +1642,6 @@ body {
 
 .google-slot {
   display: flex;
-  min-height: 2.75rem;
   flex-direction: column;
   align-items: center;
   gap: var(--space-2);
@@ -1651,8 +1650,33 @@ body {
 .google-slot__button {
   display: flex;
   width: 100%;
-  min-height: 2.75rem;
+  /* O Google limita o botao a 400 px; abaixo disso ele ocupa a largura toda do campo. */
+  max-width: 25rem;
+  /* Altura fixa (botao "large" do Google = 40 px): o formulario abaixo nunca se mexe enquanto o botao carrega. */
+  height: 2.5rem;
   justify-content: center;
+  /* O botao do Google e um iframe claro: sem isto, o tema escuro do app pinta um fundo opaco atras dele. */
+  color-scheme: light;
+}
+
+/* Espaco reservado enquanto consulta o servidor e carrega o script: mesma forma (pilula de 40 px), parado. */
+.google-slot__button[aria-busy='true'] {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+}
+
+/* Quando o botao do Google fica pronto, entra com um fade curto em vez de aparecer de uma vez. */
+@media (prefers-reduced-motion: no-preference) {
+  .google-slot__button:not([aria-busy='true']) {
+    animation: google-fade-in 200ms ease-out;
+  }
+}
+
+@keyframes google-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .google-divider {

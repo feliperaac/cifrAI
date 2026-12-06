@@ -1,6 +1,6 @@
 # ADR-0005: PostgreSQL em container no lugar do Oracle 19c
 
-Status: aceito (implementado na branch `feat/postgres`; aguarda merge). Aceite do usuário: pendente
+Status: aceito (implementado na branch `feat/postgres`; aguarda merge). Aceite do usuário: confirmado em 2026-12-05
 Data: 2026-12-05
 Substitui parcialmente: ADR-0001 (banco, driver, Flyway/Oracle, D4), ADR-0002 (modelo Oracle) e ADR-0004 (seção "Dados e Oracle"). O texto antigo fica como histórico.
 Ponto de retorno: tag git `oracle-final` (commit `5fb4967`).

@@ -8,6 +8,15 @@
 	root * /srv
 	encode zstd gzip
 
+	# CSP do front (a da API, em /api, e `default-src 'none'`). Liberacoes para o Google Identity Services
+	# (ADR-0006), conforme a doc oficial "Content Security Policy" do GIS
+	# (https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid):
+	#   script-src https://accounts.google.com/gsi/client, connect-src/frame-src https://accounts.google.com/gsi/,
+	#   style-src https://accounts.google.com/gsi/style.
+	# style-src-attr 'unsafe-inline' so cobre atributos style="" do React (diagramas SVG, tuner, grade do braco);
+	# nao ha <style> nem script inline. Nada de unsafe-eval. O audio worklet e o service worker saem de 'self'.
+	header Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; style-src-attr 'unsafe-inline'; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src 'self' data:; font-src 'self'; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
 	@health path /health
 	respond @health 200
 

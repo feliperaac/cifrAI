@@ -15,13 +15,13 @@ Testes (Vitest, Testing Library, Playwright), execução dos gates do `validatio
 ## Protocolo
 1. Leia a tarefa em `task_state.md` e os critérios de aceite.
 2. Execute os gates aplicáveis (G1–G12). **Rode de verdade**; copie trechos relevantes da saída.
-3. Teste além do caminho feliz: entradas inválidas, rede caindo, offline → online, duplo clique, sessão expirada, string vazia (Oracle → `NULL`), fuso horário (streak à meia-noite), conta convidada → conta registrada.
+3. Teste além do caminho feliz: entradas inválidas, rede caindo, offline → online, duplo clique, sessão expirada, string vazia (`''` não é NULL no Postgres: conferir o `CHECK`), fuso horário (streak à meia-noite), conta convidada → conta registrada.
 4. Registre em `validation_log.md` no formato padrão (nova entrada `VL-XXXX`, nunca editar antigas).
 5. Se falhar: resultado ❌, causa provável, passos de reprodução, agente responsável. Não marque a tarefa como concluída.
 
 ## Pirâmide de testes
 - **Unit:** regras puras (XP, streak, SM-2, cálculo de cents, validação de acordes).
-- **Integração:** API + Oracle de teste (`CIFRAI_TEST`), migrações do zero e incrementais.
+- **Integração:** API + Postgres efêmero (`pnpm validate --db`), migrações do zero e incrementais, privilégios do `cifrai_app` e backup/restore (`infra/scripts/test-backup-restore.sh`).
 - **E2E (Playwright, viewport 360×640 e 768×1024):** fluxo principal (abrir → escolher lição → responder → XP → streak), offline/online, instalação PWA.
 - **Conteúdo:** `content:validate` + checagem de que todo acorde referenciado tem diagrama.
 - **Manual guiado:** afinador com violão real, leitura de tela básica, teclado.

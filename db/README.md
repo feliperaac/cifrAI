@@ -3,13 +3,12 @@
 Banco: PostgreSQL 17 em container (servico `postgres` do Compose). Papeis e schema nascem em
 `infra/postgres/init/01-roles.sh` (so em volume vazio): `cifrai_admin` (bootstrap), `cifrai_mig` (dono do schema `cifrai`, so Flyway)
 e `cifrai_app` (DML minimo via `ALTER DEFAULT PRIVILEGES FOR ROLE cifrai_mig IN SCHEMA cifrai`).
-As migracoes Oracle antigas ficam em `db/legacy-oracle/migrations` (so consulta; o Flyway nao le; remover na etapa 8 do ADR-0005).
+As migracoes Oracle antigas ficam em `db/legacy-oracle/migrations`: arquivo historico (so consulta; o Flyway nao le), a ser removido na etapa 8 do ADR-0005. `db/admin` (scripts de DBA do Oracle) tambem e historico e sai na etapa 8.
 
 ## Flyway
 Imagem fixa `flyway/flyway:13.12.2-alpine` (OSS). Detecta PostgreSQL 17.x sem aviso de versao nao suportada.
 Conecta como `cifrai_mig`, schema `cifrai` (o `search_path` do papel); historico em `cifrai.flyway_schema_history`.
-Nota: o servico `migrate` do `compose.yaml` ainda aponta para Oracle ate a etapa 5 (devops-infra); a URL correta e
-`jdbc:postgresql://postgres:5432/cifrai`, usuario `cifrai_mig`.
+Rodar: `docker compose --profile migrate run --rm migrate [info|validate|migrate]` (padrao `migrate`; URL `jdbc:postgresql://postgres:5432/cifrai`, usuario `cifrai_mig`, senha `PG_MIG_PASSWORD`).
 
 ## Convencoes
 - `V<nnn>__descricao.sql`, **consolidado por tabela** (tabela + constraints + indices no mesmo arquivo). A reescrita do zero vale
@@ -59,7 +58,7 @@ PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cifrai_app PGPASSWORD=<PG_APP_PASSWORD> PGDA
   `cifrai`; CONNECT so no banco `cifrai`; historico do Flyway inacessivel.
 - `progress-model.mjs`: privilegios por tabela, FKs `CASCADE`, CHECKs/PK/UNIQUE/NOT NULL por `err.constraint`, `UPDATE`/`DELETE` negados em
   `progress_events`, lote com `unnest + ON CONFLICT (id) DO NOTHING RETURNING`, cascade da exclusao de conta, e rollback sem lixo.
-Tudo roda em transacao revertida (usuarios `f1-07-*@example.invalid`). Integracao em `pnpm validate --db` e na etapa 5.
+Tudo roda em transacao revertida (usuarios `f1-07-*@example.invalid`). Rodam em `pnpm validate --db` (Postgres efemero) e no job `db` do CI.
 
 ## Backup e restore
 `infra/scripts/backup.sh` faz `pg_dump -Fc` do banco `cifrai` como `cifrai_mig` (dono do schema; lê tudo, sem superusuário), em `BACKUP_DIR` (padrão `./backups`, ignorado pelo git),

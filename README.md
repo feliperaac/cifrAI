@@ -13,7 +13,7 @@ Começa como **PWA** (funciona offline e é instalável) e depois é empacotado 
 | Linguagem | TypeScript (strict) em tudo |
 | Front | React, Vite, PWA (`vite-plugin-pwa`), React Router, Tailwind com design tokens, Zustand |
 | API | Node.js, Fastify, Zod |
-| Banco | Oracle 19c via `node-oracledb` (thin mode) |
+| Banco | PostgreSQL 17 em container, via `pg` (node-postgres) |
 | Migrações | Flyway Community (container) |
 | Proxy/TLS | Caddy (HTTPS interno em dev; o microfone exige HTTPS) |
 | Áudio | Web Audio API e AudioWorklet (planejado) |
@@ -31,8 +31,9 @@ apps/api         API (Fastify)
 packages/shared  schemas Zod, tipos e constantes compartilhados
 packages/content lições e exercícios como código, validados por Zod
 db/migrations    SQL versionado (Flyway)
-db/admin         scripts de DBA (criação de usuários)
-infra/           Dockerfiles, Caddy e scripts
+db/admin         scripts de DBA do Oracle (histórico; remoção na etapa 8 do ADR-0005)
+db/legacy-oracle migrações Oracle antigas (arquivo histórico, o Flyway não lê)
+infra/           Dockerfiles, Caddy, init do Postgres e scripts (validate, backup, restore)
 docs/            ADRs e documentação
 ```
 
@@ -40,14 +41,13 @@ docs/            ADRs e documentação
 
 - Node.js **24** (ver `.nvmrc`) e pnpm **12.21.0** (via corepack)
 - Docker e Docker Compose
-- Um **Oracle 19c** acessível. Ele **não** roda no compose; a API conecta por service name.
-- Os usuários `CIFRAI_MIG` (DDL, só para o Flyway) e `CIFRAI_APP` (DML mínimo, usado pela API), criados com [`db/admin/create_users.sql`](db/admin/README.md)
+- Nada além do Docker para o banco: o **PostgreSQL 17 roda no compose** (serviço `postgres`, volume `pg_data`). Os papéis `cifrai_admin`, `cifrai_mig` (só Flyway) e `cifrai_app` (DML mínimo, usado pela API) são criados por `infra/postgres/init/01-roles.sh` na primeira subida, com as senhas do `.env` (ver [`db/README.md`](db/README.md))
 
 ## Como rodar
 
 ```bash
 pnpm install
-cp .env.example .env     # preencha host, service name e senhas do Oracle (nunca commite o .env)
+cp .env.example .env     # defina POSTGRES_PASSWORD, PG_MIG_PASSWORD, PG_APP_PASSWORD e SESSION_SECRET (nunca commite o .env)
 
 # aplica as migrações
 docker compose --profile migrate run --rm migrate
@@ -65,7 +65,10 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm format:check
+pnpm validate --db    # Postgres efêmero: Flyway, privilégios e integração da API
 ```
+
+Backup e restore: [`docs/runbooks/`](docs/runbooks/).
 
 O detalhe de cada etapa de validação e como registrar evidências está em [`validation_log.md`](validation_log.md).
 
@@ -79,7 +82,7 @@ O detalhe de cada etapa de validação e como registrar evidências está em [`v
 
 - Código e identificadores em inglês; documentação e textos de UI em pt-BR.
 - Commits no padrão Conventional Commits.
-- Validação na borda com Zod; Oracle sempre com bind variables.
+- Validação na borda com Zod; SQL sempre com parâmetros `$n`.
 - Datas gravadas em UTC no banco; exibição no fuso do usuário.
 
 ## Conteúdo e direitos autorais

@@ -26,7 +26,7 @@ BACKUP_UPLOAD_CMD='rclone copyto "$BACKUP_FILE" remoto:cifrai/$(basename "$BACKU
 infra/scripts/backup.sh
 ```
 O script **exige criptografia por padrão** (`BACKUP_REQUIRE_ENCRYPTION=1`): sem `BACKUP_AGE_RECIPIENT` ele falha. Gravar em claro só com
-`BACKUP_REQUIRE_ENCRYPTION=0` explícito (testes/descarte; nunca em prod). O script usa `pg_dump -Fc --no-large-objects` (a app não usa large objects; ver V011) como `cifrai_mig` (dono do schema: lê tudo, sem superusuário; conexão por socket no container, sem senha na linha de comando),
+`BACKUP_REQUIRE_ENCRYPTION=0` explícito (testes/descarte; nunca em prod). O script usa `pg_dump -Fc --no-large-objects` (a app não usa large objects; ver `infra/postgres/init/lib/lo-hardening.sql`) como `cifrai_mig` (dono do schema: lê tudo, sem superusuário; conexão por socket no container, sem senha na linha de comando),
 confere com `pg_restore --list`, criptografa, grava `cifrai-<UTC>.dump.age` (600) em `./backups` (700, ignorado pelo git), gera `.sha256`,
 aplica retenção (só depois do sucesso) e chama o hook de envio. Antes de **toda migração em prod**, rode-o.
 

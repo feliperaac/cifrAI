@@ -83,7 +83,8 @@ for s in postgres api web proxy; do
   case "$R" in true\ \[ALL\]\ \[no-new-privileges:true\]\ unless-stopped\ healthy\ *) ok "$s: read_only, cap_drop ALL, no-new-privileges, unless-stopped, healthy, mem=$(echo "$R" | awk '{print $NF}')" ;; *) falha "$s: $R" ;; esac
 done
 [ -z "$(docker port "$(IMAGE_TAG=$TA "${C[@]}" ps -q postgres)")" ] && ok "postgres sem porta publicada" || falha "postgres publica porta"
-docker exec "$(IMAGE_TAG=$TA "${C[@]}" ps -q api)" sh -c 'id -u; touch /app/dist/x 2>&1' | tr '\n' ' ' | grep -q '^1000 .*Read-only' && ok "api: usuario nao-root e FS somente leitura" || falha "api FS/uid"
+FSOUT="$(docker exec "$(IMAGE_TAG=$TA "${C[@]}" ps -q api)" sh -c 'id -u; touch /app/dist/x 2>&1' 2>&1 | tr '\n' ' ' || true)"
+case "$FSOUT" in "1000 "*"Read-only"*) ok "api: usuario nao-root (uid 1000) e FS somente leitura" ;; *) falha "api FS/uid: '$FSOUT'" ;; esac
 IMAGE_TAG=$TA "${C[@]}" ps
 
 echo "==> 6. deploy B com backup FALHANDO aborta antes do migrate e nao muda nada"
@@ -121,6 +122,34 @@ grep -E 'AVISO|rollback |/api/ready:|/: 200' "$TMP/rb.log" | sed 's/^/    /'
 [ "$(q "SELECT count(*) FROM cifrai.users")" = "$MARCA" ] && ok "dados preservados (users=$MARCA); migracao nao revertida" || falha "dados mudaram"
 infra/scripts/rollback.sh prod "$TA" >/dev/null 2>&1 && falha "rollback para a tag ja atual passou" || ok "recusa rollback para a tag atual"
 IMAGE_TAG=$TA "${C[@]}" ps
+
+echo "==> 9. backup agendado: units systemd e backup.sh como o unit o chama"
+if command -v systemd-analyze >/dev/null 2>&1; then
+  mkdir -p "$TMP/units"
+  for u in cifrai-backup.service cifrai-backup.timer cifrai-backup-failed.service; do sed "s#/opt/cifrai#$RAIZ#g; s#^User=cifrai#User=$(id -un)#; s#^Group=cifrai#Group=$(id -gn)#; s#^SupplementaryGroups=.*##; s#/etc/cifrai/backup.env#$TMP/backup.env#" "infra/systemd/$u" >"$TMP/units/$u"; done
+  : >"$TMP/backup.env"
+  V="$(systemd-analyze verify "$TMP/units/cifrai-backup.service" "$TMP/units/cifrai-backup.timer" "$TMP/units/cifrai-backup-failed.service" 2>&1 | grep -v 'docker.service' || true)"
+  [ -z "$V" ] && ok "systemd-analyze verify (caminhos /opt/cifrai trocados pelo checkout; grupo docker nao verificado)" || { echo "$V" | sed 's/^/    /'; falha "systemd-analyze verify"; }
+else
+  echo "NAO TESTADO: systemd-analyze ausente"
+fi
+# Mesmo ambiente do unit: env -i + valores do backup.env.example preenchidos (formato KEY=valor, aspas simples).
+export CIFRAI_COMPOSE="${C[*]}"
+SIM() { # SIM <BACKUP_UPLOAD_CMD>: roda backup.sh com ambiente minimo, como o systemd
+  env -i PATH="$PATH" HOME="$TMP" IMAGE_TAG=$TA CIFRAI_COMPOSE="$CIFRAI_COMPOSE" POSTGRES_PASSWORD="$POSTGRES_PASSWORD" PG_MIG_PASSWORD="$PG_MIG_PASSWORD" \
+    PG_APP_PASSWORD="$PG_APP_PASSWORD" SESSION_SECRET="$SESSION_SECRET" BACKUP_REQUIRE_ENCRYPTION=1 BACKUP_DIR="$TMP/agendado" BACKUP_KEEP_DAYS=14 \
+    BACKUP_AGE_RECIPIENT="${BACKUP_AGE_RECIPIENT:-}" BACKUP_UPLOAD_CMD="$1" infra/scripts/backup.sh
+}
+if [ -n "${BACKUP_AGE_RECIPIENT:-}" ]; then
+  SIM 'cp "$BACKUP_FILE" "$BACKUP_SHA256_FILE" '"$TMP/offsite/" >"$TMP/ag.log" 2>&1 && ok "backup.sh (ambiente do unit) com upload simulado" || { tail -5 "$TMP/ag.log"; falha "backup do unit"; }
+  [ "$(ls "$TMP"/offsite/*.age | wc -l)" -ge 2 ] && ok "novo arquivo entregue no destino simulado" || falha "upload simulado"
+  SIM 'exit 7' >"$TMP/ag2.log" 2>&1 && falha "upload falho retornou 0" || ok "upload falho => backup.sh exit != 0 (dispara OnFailure no systemd)"
+  grep -q 'BACKUP_UPLOAD_CMD falhou' "$TMP/ag2.log" && ok "mensagem de erro do upload no log" || falha "sem mensagem de upload"
+  SIM 'true' >/dev/null 2>&1 && ok "upload ok => exit 0" || falha "upload true"
+  BACKUP_AGE_RECIPIENT= SIM 'true' >/dev/null 2>&1 && falha "sem recipient passou com REQUIRE_ENCRYPTION=1" || ok "sem BACKUP_AGE_RECIPIENT => falha (como o unit exige)"
+else
+  echo "NAO TESTADO: backup agendado com age (age ausente no PATH)"
+fi
 
 echo
 [ "$FALHAS" -eq 0 ] && echo "RESULTADO: todas as checagens passaram" || { echo "RESULTADO: $FALHAS falha(s)"; exit 1; }

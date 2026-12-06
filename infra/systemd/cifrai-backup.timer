@@ -1,0 +1,13 @@
+# Diario as 08:15 UTC = 03:15 America/Rio_Branco (UTC-5, sem horario de verao). Horario fixo em UTC de proposito:
+# nao muda com o fuso da VM. Persistent=true: se a VM estava desligada no horario, roda ao ligar.
+[Unit]
+Description=CifrAI: backup diario do PostgreSQL (08:15 UTC = 03:15 America/Rio_Branco)
+
+[Timer]
+OnCalendar=*-*-* 08:15:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=cifrai-backup.service
+
+[Install]
+WantedBy=timers.target

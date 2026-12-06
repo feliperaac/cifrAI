@@ -1,0 +1,13 @@
+# Disparado por OnFailure= do cifrai-backup.service. Alerta minimo: linha de prioridade `crit` no journal
+# (journalctl -p crit -t cifrai-backup) e a unit `cifrai-backup.service` fica em `systemctl --failed`.
+# Sem e-mail/webhook: se quiser notificacao, plugue um monitor no journal ou no estado da unit.
+[Unit]
+Description=CifrAI: registra falha do backup no journal
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemd-cat -t cifrai-backup -p crit /bin/echo "FALHA no backup diario do CifrAI: veja 'journalctl -u cifrai-backup.service -n 100'. Sem backup recente, o RPO esta crescendo."
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

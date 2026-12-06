@@ -1,0 +1,51 @@
+# Backup diario do PostgreSQL do CifrAI (infra/scripts/backup.sh). Instalar em /etc/systemd/system/ (ver docs/runbooks/backup-agendado.md).
+# Premissas: repositorio em /opt/cifrai (WorkingDirectory) com o .env (600) legivel pelo usuario `cifrai`, que esta no grupo `docker`
+# (acesso ao docker = equivalente a root: o usuario nao deve ter shell/login nem outras permissoes) e o binario `age` instalado.
+# A criptografia e OBRIGATORIA (BACKUP_REQUIRE_ENCRYPTION=1): sem BACKUP_AGE_RECIPIENT o backup falha, e a falha dispara OnFailure.
+[Unit]
+Description=CifrAI: backup do PostgreSQL (pg_dump + age + upload)
+Documentation=file:///opt/cifrai/docs/runbooks/backup-agendado.md
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/opt/cifrai/infra/scripts/backup.sh
+# Alerta minimo: falha (backup.sh != 0, inclusive upload) registra no journal via cifrai-backup-failed.service.
+OnFailure=cifrai-backup-failed.service
+
+[Service]
+Type=oneshot
+User=cifrai
+Group=cifrai
+SupplementaryGroups=docker
+WorkingDirectory=/opt/cifrai
+# Modelo sem segredos: infra/systemd/backup.env.example. Chave age PRIVADA nunca vai neste arquivo nem na VM.
+EnvironmentFile=/etc/cifrai/backup.env
+Environment=BACKUP_REQUIRE_ENCRYPTION=1
+Environment=BACKUP_DIR=/var/lib/cifrai/backups
+Environment=HOME=/var/lib/cifrai
+ExecStart=/opt/cifrai/infra/scripts/backup.sh
+TimeoutStartSec=30min
+StateDirectory=cifrai cifrai/backups
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cifrai
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=

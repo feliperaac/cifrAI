@@ -1,6 +1,6 @@
 # ADR-0005: PostgreSQL em container no lugar do Oracle 19c
 
-Status: proposto (aguarda aceite do usuário; implementação na branch `feat/postgres`)
+Status: aceito (implementado na branch `feat/postgres`; aguarda merge). Aceite do usuário: pendente
 Data: 2026-12-05
 Substitui parcialmente: ADR-0001 (banco, driver, Flyway/Oracle, D4), ADR-0002 (modelo Oracle) e ADR-0004 (seção "Dados e Oracle"). O texto antigo fica como histórico.
 Ponto de retorno: tag git `oracle-final` (commit `5fb4967`).
@@ -43,10 +43,23 @@ Perguntas obrigatórias: custo de reverter baixo hoje e crescente com dados em p
 
 Flyway do zero e `validate` OK; teste de privilégios de `cifrai_app` (sem DDL, DML só no schema `cifrai`); concorrência do mesmo `eventId` vindo de dois usuários; payload com `\u0000` → 400 (não 500); sync idempotente (reenvio ×3 = mesmas linhas e XP); restore de `pg_dump -Fc` em volume limpo; CI com service container do Postgres verde; `pnpm validate --stack --db` verde.
 
-## Runbooks (a escrever na etapa 5)
+## Runbooks
 
-Upgrade de major, restore, troca de senha dos papéis.
+Escritos na etapa 5, em `docs/runbooks/`: `upgrade-major-postgres.md`, `backup-restore.md`, `troca-senha-papeis.md`.
 
 ## Etapas
 
 0 ADR e aceite; 1 compose + init de papéis (`devops-infra`); 2 migrações V001+ e testes de privilégios (`oracle-db`, a renomear `postgres-db`); 3 API (`backend-api`); 4 integração e concorrência (`qa-validator`); 5 `validate.sh`, CI, backup e runbooks (`devops-infra`); 6 revisão de segurança; 7 documentação; 8 limpeza (agente, seção 6 do CLAUDE.md, `oracledb`, `db/admin`) e desligar o Oracle por último.
+
+## Implementação
+
+Etapas 0 a 6 concluídas na branch `feat/postgres` (evidências: VL-0041 a VL-0045 em `validation_log.md`). O que mudou em relação ao plano acima:
+
+- **Imagens:** `postgres:17.12-alpine` e `flyway/flyway:13.12.2-alpine` no `compose.yaml`; serviço `migrate` com `FLYWAY_URL=jdbc:postgresql://postgres:5432/cifrai` como `cifrai_mig`. Migrações reescritas como `db/migrations/V001..V010` (consolidadas por tabela); as antigas ficam em `db/legacy-oracle/` até a etapa 8.
+- **V011 descartada:** as funções `lo_*` pertencem a `cifrai_admin` e `cifrai_mig` não pode revogá-las; o `REVOKE ... FROM PUBLIC` de large objects vive em `infra/postgres/init/lib/lo-hardening.sql` (aplicado no init a `template1` e `cifrai`) e em `infra/scripts/harden-postgres.sh` (bancos já existentes).
+- **Init de papéis:** as senhas chegam ao `psql` por `\getenv` (fora do argv) e `INIT_ENV=production` recusa placeholders (`CHANGE_ME*`/`dev_*`) e senhas vazias.
+- **Backup:** `infra/scripts/backup.sh` usa `pg_dump -Fc --no-large-objects --exclude-schema=pg_catalog`, como `cifrai_mig`; **encriptação obrigatória por padrão** (`age`; `BACKUP_REQUIRE_ENCRYPTION=0` explícito para testes) e hook `BACKUP_UPLOAD_CMD` para cópia fora da VM. `restore.sh` restaura em Postgres efêmero, banco novo ou sobre `cifrai` (`--force-overwrite`). Prova: `infra/scripts/test-backup-restore.sh`.
+- **Validação:** `pnpm validate --db` passou a subir um **Postgres efêmero e isolado** (projeto `cifrai-dbtest`, `infra/compose.dbtest.yaml`, sem porta publicada, senhas aleatórias, `down -v` ao final) em vez de usar o banco do stack dev; o CI ganhou o job `db`. Ver `docs/validacao.md`.
+- **Revisão de segurança (etapa 6):** achados corrigidos no init, no hardening e nos scripts de backup (ver VL-0045).
+- **Documentação (etapa 7):** `CLAUDE.md` (seção 6 reescrita), agente `oracle-db` renomeado para `postgres-db`, `AGENTS.md`, `README.md`, `docs/validacao.md`, `db/README.md` e notas de substituição parcial nos ADR-0001, 0002 e 0004.
+- **Pendente:** etapa 4 (multi-processo e carga) e etapa 8 (limpeza: `db/legacy-oracle`, `db/admin`, `oracledb` e desligar o Oracle por último); aceite formal do usuário.

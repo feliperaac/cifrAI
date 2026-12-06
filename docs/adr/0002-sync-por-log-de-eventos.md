@@ -1,6 +1,6 @@
 # ADR-0002: Sync de progresso por log de eventos
 
-> **Parcialmente substituído pelo ADR-0005** (banco, driver, migrações, modelo de dados): a decisão de sync por log de eventos segue vigente, mas o modelo Oracle (seção 8), `executeMany`/`batchErrors`, `MERGE` e os `ORA-` abaixo são histórico; ver ADR-0005 e `db/README.md` para o modelo PostgreSQL.
+> **Parcialmente substituído pelo ADR-0005** (banco, driver, migrações, modelo de dados): a decisão de sync por log de eventos segue vigente, mas o modelo Oracle (seção 8), `executeMany`/`batchErrors`, `MERGE` e os `ORA-` abaixo são histórico; ver ADR-0005 e `db/README.md` para o modelo PostgreSQL. O código e as migrações Oracle desse período estão na tag git `oracle-final` (commit 5fb4967).
 
 Status: aceito (aprovado pelo usuário em 2026-11-15)
 Data: 2026-11-15

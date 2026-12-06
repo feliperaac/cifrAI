@@ -1,6 +1,6 @@
 # ADR-0004: Autenticação e sessão (e-mail + senha, cookie no navegador, bearer no APK)
 
-> **Parcialmente substituído pelo ADR-0005** (banco, driver, migrações, modelo de dados): a seção "Dados e Oracle" (tipos, `CURRENT_SCHEMA`, `''` como `NULL`) é histórico; no PostgreSQL o schema é `cifrai` (`search_path` do papel `cifrai_app`) e as tabelas estão em `db/README.md`. O desenho de autenticação segue vigente.
+> **Parcialmente substituído pelo ADR-0005** (banco, driver, migrações, modelo de dados): a seção "Dados e Oracle" (tipos, `CURRENT_SCHEMA`, `''` como `NULL`) é histórico; no PostgreSQL o schema é `cifrai` (`search_path` do papel `cifrai_app`) e as tabelas estão em `db/README.md`. O desenho de autenticação segue vigente. O código e as migrações Oracle desse período estão na tag git `oracle-final` (commit 5fb4967).
 
 Status: proposto (implementado na F1-06; aguarda revisão do `security-reviewer`)
 Data: 2026-11-17

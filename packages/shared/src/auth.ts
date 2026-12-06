@@ -47,7 +47,7 @@ export const LoginPasswordSchema = z
 export const SessionDeliverySchema = z.enum(['cookie', 'token']);
 export type SessionDelivery = z.infer<typeof SessionDeliverySchema>;
 
-/** String vazia vira ausente: no Oracle '' é NULL, então normalizamos já na borda. */
+/** String vazia vira ausente: `''` viola os CHECKs `<> ''` do banco, então normalizamos já na borda. */
 const optionalDisplayName = z
   .string()
   .trim()

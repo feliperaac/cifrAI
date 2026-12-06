@@ -31,8 +31,7 @@ apps/api         API (Fastify)
 packages/shared  schemas Zod, tipos e constantes compartilhados
 packages/content lições e exercícios como código, validados por Zod
 db/migrations    SQL versionado (Flyway)
-db/admin         scripts de DBA do Oracle (histórico; remoção na etapa 8 do ADR-0005)
-db/legacy-oracle migrações Oracle antigas (arquivo histórico, o Flyway não lê)
+# Histórico Oracle (migrações antigas e scripts de DBA): tag git `oracle-final` (commit 5fb4967)
 infra/           Dockerfiles, Caddy, init do Postgres e scripts (validate, backup, restore)
 docs/            ADRs e documentação
 ```

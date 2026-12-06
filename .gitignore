@@ -7,8 +7,6 @@ coverage/
 *.log
 .DS_Store
 *.dump
-*.dmp
-wallet/
 *.tsbuildinfo
 
 # MCP local (contém GEMINI_API_KEY) e configuração local do Claude Code

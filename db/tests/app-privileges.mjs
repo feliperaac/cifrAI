@@ -79,7 +79,7 @@ await expectErr(
   'ck_users_email_lower',
 );
 await expectErr(
-  'CHECK email vazio (Oracle: NULL)',
+  'CHECK email vazio',
   'INSERT INTO users (email, password_hash) VALUES ($1, $2)',
   ['', 'x'],
   '23514',

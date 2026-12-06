@@ -3,7 +3,7 @@
 Banco: PostgreSQL 17 em container (servico `postgres` do Compose). Papeis e schema nascem em
 `infra/postgres/init/01-roles.sh` (so em volume vazio): `cifrai_admin` (bootstrap), `cifrai_mig` (dono do schema `cifrai`, so Flyway)
 e `cifrai_app` (DML minimo via `ALTER DEFAULT PRIVILEGES FOR ROLE cifrai_mig IN SCHEMA cifrai`).
-As migracoes Oracle antigas ficam em `db/legacy-oracle/migrations`: arquivo historico (so consulta; o Flyway nao le), a ser removido na etapa 8 do ADR-0005. `db/admin` (scripts de DBA do Oracle) tambem e historico e sai na etapa 8.
+As migracoes Oracle antigas e os scripts de DBA (`db/legacy-oracle`, `db/admin`) foram removidos na etapa 8 do ADR-0005; o historico esta no git e na tag `oracle-final` (commit 5fb4967).
 
 ## Flyway
 Imagem fixa `flyway/flyway:13.12.2-alpine` (OSS). Detecta PostgreSQL 17.x sem aviso de versao nao suportada.

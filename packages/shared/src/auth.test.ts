@@ -31,7 +31,7 @@ describe('RegisterRequestSchema', () => {
   });
 
   it('exige data de nascimento válida', () => {
-    const { birthDate: _omit, ...semData } = base;
+    const semData = { email: base.email, password: base.password };
     expect(RegisterRequestSchema.safeParse(semData).success).toBe(false);
     expect(RegisterRequestSchema.safeParse({ ...base, birthDate: '2023-02-29' }).success).toBe(
       false,

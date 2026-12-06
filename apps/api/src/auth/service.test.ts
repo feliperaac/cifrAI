@@ -38,6 +38,7 @@ const reg = (over: object = {}) =>
   RegisterRequestSchema.parse({
     email: 'A@Example.invalid',
     password: 'violao-no-colo-123',
+    birthDate: '1990-01-15',
     ...over,
   });
 const login = (password = 'violao-no-colo-123', email = 'a@example.invalid') =>

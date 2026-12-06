@@ -10,6 +10,8 @@ export const LOOSE_LIMITS: AuthLimits = {
   loginPerIp: { max: 1000, windowMs: 60_000 },
   mePerIp: { max: 1000, windowMs: 60_000 },
   logoutPerIp: { max: 1000, windowMs: 60_000 },
+  googlePerIp: { max: 1000, windowMs: 60_000 },
+  providersPerIp: { max: 1000, windowMs: 60_000 },
   loginFailuresPerEmail: { max: 1000, windowMs: 60_000 },
 };
 
@@ -24,6 +26,7 @@ export type MakeApp = (opts: {
 
 export const newEmail = () => `f1-06-${randomBytes(6).toString('hex')}@example.invalid`;
 export const PASSWORD = 'violao-no-colo-123';
+export const ADULT_BIRTH_DATE = '1990-01-15';
 export const HOST = 'app.test';
 const SAME_ORIGIN = { host: HOST, origin: `https://${HOST}` };
 
@@ -53,8 +56,21 @@ export function defineAuthHttpSuite(name: string, makeApp: MakeApp): void {
       apps.push(s.app);
       return s;
     };
+    // Cadastro por e-mail exige birthDate (ADR-0006): os testes antigos recebem um adulto por padrao.
+    const withAdult = (url: string, payload: unknown) =>
+      url === '/v1/auth/register' &&
+      typeof payload === 'object' &&
+      payload !== null &&
+      !('birthDate' in payload)
+        ? { birthDate: ADULT_BIRTH_DATE, ...payload }
+        : payload;
     const post = (app: FastifyInstance, url: string, payload: unknown, headers = SAME_ORIGIN) =>
-      app.inject({ method: 'POST', url, payload: payload as object, headers: { ...headers } });
+      app.inject({
+        method: 'POST',
+        url,
+        payload: withAdult(url, payload) as object,
+        headers: { ...headers },
+      });
 
     it('register -> me -> logout -> me 401, com cookie httpOnly/Secure/SameSite=Lax', async () => {
       const { app, logs } = await create();
@@ -240,6 +256,8 @@ export function defineAuthHttpSuite(name: string, makeApp: MakeApp): void {
           loginPerIp: { max: 100, windowMs: 60_000 },
           mePerIp: { max: 1000, windowMs: 60_000 },
           logoutPerIp: { max: 1000, windowMs: 60_000 },
+          googlePerIp: { max: 1000, windowMs: 60_000 },
+          providersPerIp: { max: 1000, windowMs: 60_000 },
           loginFailuresPerEmail: { max: 3, windowMs: 60_000 },
         },
       });

@@ -68,6 +68,8 @@ const envObject = z.object({
       (v) => !v.startsWith('CHANGE_ME'),
       'defina um valor real (placeholder do .env.example)',
     ),
+  // Client ID publico do Google (ADR-0006); ausente = login Google desligado. Sem Client Secret (fluxo ID token).
+  GOOGLE_CLIENT_ID: opt(z.string().max(256).optional()),
   // IP/CIDR do proxy (Caddy) cujo X-Forwarded-For e confiavel; 'false' (padrao) ignora o cabecalho.
   TRUST_PROXY: opt(trustProxySchema),
   // Origens extras aceitas na checagem anti-CSRF (alem da propria origem), separadas por virgula.
@@ -96,6 +98,8 @@ export interface AppConfig {
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
   postgres: PostgresConfig;
   sessionSecret: string;
+  /** Client ID do Google; undefined = login Google desligado (503 GOOGLE_NOT_CONFIGURED). */
+  googleClientId: string | undefined;
   /** `false` ou lista de IP/CIDR repassada ao `trustProxy` do Fastify. */
   trustProxy: false | string[];
   allowedOrigins: string[];
@@ -168,6 +172,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       poolMax: e.PG_POOL_MAX,
     },
     sessionSecret: e.SESSION_SECRET,
+    googleClientId: e.GOOGLE_CLIENT_ID?.trim(),
     trustProxy: e.TRUST_PROXY,
     allowedOrigins: e.APP_ORIGINS.split(',')
       .map((o) => o.trim())

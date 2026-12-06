@@ -59,7 +59,13 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
           method: 'POST',
           url: '/v1/auth/register',
           headers: { host: HOST, origin: `https://${HOST}` },
-          payload: { email, password: PASSWORD, delivery: 'token', timezone: RIO },
+          payload: {
+            email,
+            password: PASSWORD,
+            birthDate: '1990-01-15',
+            delivery: 'token',
+            timezone: RIO,
+          },
         });
         expect(res.statusCode).toBe(201);
         return {
@@ -573,7 +579,7 @@ export function defineProgressHttpSuite(name: string, makeApp: MakeProgressApp):
         method: 'POST',
         url: '/v1/auth/register',
         headers: { host: HOST, origin: `https://${HOST}` },
-        payload: { email: newEmail(), password: PASSWORD },
+        payload: { email: newEmail(), password: PASSWORD, birthDate: '1990-01-15' },
       });
       const c = reg.cookies.find((x) => x.name === '__Host-cifrai_sid')!;
       const body = {

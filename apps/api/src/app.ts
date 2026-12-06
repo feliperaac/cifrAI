@@ -5,6 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { registerCredentials } from './auth/csrf.js';
+import { createGoogleVerifier, type GoogleVerifier } from './auth/google.js';
 import { registerUserGuard } from './auth/guard.js';
 import { createArgon2Hasher } from './auth/password.js';
 import { AuthService } from './auth/service.js';
@@ -27,11 +28,13 @@ export interface BuildAppOptions {
     AppConfig,
     'logLevel' | 'readyTimeoutMs' | 'sessionSecret' | 'trustProxy' | 'allowedOrigins'
   > &
-    Partial<Pick<AppConfig, 'progress'>>;
+    Partial<Pick<AppConfig, 'progress' | 'googleClientId'>>;
   db: Database;
   /** Injeta um servico de autenticacao pronto (testes de rota sem banco). */
   authService?: AuthService;
   authLimits?: AuthLimits;
+  /** Substitui o verificador de ID token do Google (testes sem rede). Exige `config.googleClientId`. */
+  googleVerifier?: GoogleVerifier;
   /** Catalogo de conteudo (padrao: vazio; o server.ts carrega de packages/content). */
   catalog?: ContentCatalog;
   /** Injeta o store de progresso (testes sem banco). */
@@ -51,6 +54,8 @@ const REDACT_PATHS = [
   '*.passwordHash',
   '*.token',
   '*.sessionToken',
+  '*.credential',
+  '*.signupToken',
   'req.headers["x-forwarded-for"]',
 ];
 
@@ -124,17 +129,25 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     errorResponseBuilder: () =>
       new AppError(429, 'RATE_LIMITED', 'Muitas tentativas. Aguarde um pouco e tente de novo.'),
   });
+  const googleVerifier =
+    opts.googleVerifier ??
+    (config.googleClientId ? createGoogleVerifier({ clientId: config.googleClientId }) : undefined);
   const auth =
     opts.authService ??
     new AuthService({
       store: createPostgresAuthStore(db),
       hasher: createArgon2Hasher(),
       sessionSecret: config.sessionSecret,
+      ...(googleVerifier ? { googleVerifier } : {}),
     });
   // Escopo unico de /v1: credencial + CSRF/Origin valem para toda rota registrada aqui dentro.
   await app.register(async (v1) => {
     registerCredentials(v1, { allowedOrigins: config.allowedOrigins });
-    authRoutes(v1, { auth, limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS });
+    authRoutes(v1, {
+      auth,
+      limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS,
+      googleClientId: googleVerifier ? config.googleClientId : undefined,
+    });
 
     const cfg = config.progress ?? DEFAULT_PROGRESS_CONFIG;
     const catalog = opts.catalog ?? emptyCatalog();

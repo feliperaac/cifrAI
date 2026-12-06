@@ -7,6 +7,14 @@ const valid = {
 };
 
 describe('loadConfig', () => {
+  it('GOOGLE_CLIENT_ID e opcional: ausente ou vazio = login Google desligado', () => {
+    expect(loadConfig(valid).googleClientId).toBeUndefined();
+    expect(loadConfig({ ...valid, GOOGLE_CLIENT_ID: '' }).googleClientId).toBeUndefined();
+    expect(
+      loadConfig({ ...valid, GOOGLE_CLIENT_ID: ' abc.apps.googleusercontent.com ' }).googleClientId,
+    ).toBe('abc.apps.googleusercontent.com');
+  });
+
   it('aplica defaults do PostgreSQL', () => {
     const c = loadConfig(valid);
     expect(c.port).toBe(3000);

@@ -4,7 +4,7 @@
 
 ## 1. Protocolo obrigatório (em toda sessão)
 
-1. **Leia `task_state.md`** antes de qualquer coisa. Ele é a fonte da verdade sobre o que está feito, em andamento e bloqueado.
+1. **Leia `task_state.md`** antes de qualquer coisa (só ele e `tail -n 30 validation_log.md`; nada além disso até precisar). Ele é a fonte da verdade sobre o que está aberto, em andamento e bloqueado; o que já foi concluído fica em `docs/historico-tarefas.md`.
 2. Escolha **uma** tarefa por vez (a de maior prioridade não bloqueada). Marque-a como `[~]` em andamento.
 3. **Delegue** ao agente certo (seção 9). Tarefas que cruzam camadas são quebradas em subtarefas por camada.
 4. Implemente em passos pequenos, com testes junto do código.
@@ -84,29 +84,11 @@ docker compose -f compose.yaml -f compose.dev.yaml run --rm migrate
 
 ## 6. PostgreSQL 17: regras
 
-- Três papéis (ADR-0005): `cifrai_admin` (bootstrap, nunca usado pela app), `cifrai_mig` (dono do schema `cifrai`, só Flyway e `backup.sh`) e `cifrai_app` (DML mínimo, usado pela API). Nunca superusuário na aplicação.
-- **Sempre parâmetros `$n`** (`pg`). Proibido concatenar SQL com dado de usuário. Nada de `SELECT *`.
-- Tipos: `boolean`, `uuid` (`gen_random_uuid()`), `bytea` para hashes, `timestamptz` gravado em UTC, `integer`/`bigint` para contadores. Chave primária = `GENERATED ALWAYS AS IDENTITY` ou `uuid` quando exposta.
-- Payload de evento: `text NOT NULL` com `CHECK (payload IS JSON OBJECT)` e limite de tamanho (não `jsonb`: grava-se a string canônica que foi hasheada).
-- Constraints **nomeadas** (`pk_`, `uq_`, `fk_`, `ck_`, `ix_`); a API classifica erros por `err.constraint`. Índice em toda FK usada em join.
-- `INSERT ... ON CONFLICT (alvo) DO ...` sempre com **alvo explícito** (outras UNIQUE devem estourar `23505`).
-- `''` não é NULL aqui: campos obrigatórios têm `CHECK (col <> '')` e a API continua normalizando no Zod.
-- Parsers do `pg`: `bigint` (tipo 20) vira `number` com guarda `Number.isSafeInteger`; `date` (1082) vira string `YYYY-MM-DD`. Nunca `BigInt` nem `numeric` para XP/contadores.
-- Erros por **SQLSTATE**: `23505`; `40P01`, `40001`, `55P03`, `57014` → 503 `DB_BUSY`; classe `08`, `57P01-03`, `53300` e falha de conexão → 503 `DB_UNAVAILABLE`. Pool único por processo, com `pool.on('error')`; healthcheck com `SELECT 1`.
-- Paginação com `LIMIT $1 OFFSET $2` e ordenação estável (desempate por chave única).
-- Migrações são **imutáveis depois de aplicadas em prod** (até o primeiro deploy foram reescritas do zero) e compatíveis com a versão anterior da API (expandir → migrar → contrair). DDL é transacional; `CREATE INDEX CONCURRENTLY` exige `executeInTransaction=false`.
-- **Backup (`infra/scripts/backup.sh`) antes de migrar em prod**, com cópia criptografada fora da VM. Restore: `docs/runbooks/backup-restore.md`.
-- Os papéis e o schema nascem em `infra/postgres/init/01-roles.sh`, **só em volume vazio**; mudar senha depois = `ALTER ROLE` (`docs/runbooks/troca-senha-papeis.md`). Com `INIT_ENV=production` o init recusa senhas placeholder.
-- O Postgres **entra no compose** (serviço `postgres`, rede interna, sem porta publicada em prod; em dev só `127.0.0.1`).
+Detalhe completo em `docs/postgres.md` (leia antes de mexer em `db/`, `infra/postgres/` ou SQL da API). Inegociável aqui: papéis `cifrai_admin`/`cifrai_mig`/`cifrai_app` (nunca superusuário na app, ADR-0005), **sempre parâmetros `$n`**, sem `SELECT *`, constraints nomeadas, migração aplicada em prod é imutável, backup antes de migrar em prod.
 
 ## 7. Docker, Compose e promoção dev → prod
 
-- Imagens multi-stage, usuário **não-root**, sem `latest`, versões fixas, `.dockerignore` rigoroso.
-- Todo serviço com `healthcheck`, limites de recurso e `restart: unless-stopped` em prod.
-- **Build uma vez, promove a mesma imagem**: CI gera imagem com tag = git SHA; dev e prod diferem só por variáveis de ambiente.
-- Config 12-factor: tudo por env; segredos fora do git (`.env` ignorado, `.env.example` versionado).
-- Deploy = `infra/scripts/deploy.sh <ENV> <TAG>`; rollback = redeploy da tag anterior. Backup do schema antes de migração em prod.
-- Kubernetes só se surgir necessidade (vários hosts, autoscaling, zero-downtime estrito). Manter API stateless para facilitar a migração.
+Detalhe em `docs/infra-docker.md` (leia antes de mexer em Dockerfile, compose, Caddy, CI ou deploy). Inegociável aqui: imagens multi-stage, não-root, sem `latest`; **build uma vez, promove a mesma imagem** (tag = git SHA); config só por env, segredos fora do git; deploy por `infra/scripts/deploy.sh <ENV> <TAG>`.
 
 ## 8. Definition of Done
 
@@ -151,6 +133,14 @@ Regra de orquestração: o agente principal **planeja e integra**; subagentes ex
 - Marcar tarefa como concluída sem evidência.
 - Adicionar dependência sem justificar no PR/log (tamanho, licença, manutenção).
 - Instalar o app como "site embrulhado" sem funcionalidade offline/áudio: o valor está no PWA completo.
+
+## 12. Git, segurança e contexto (lean-agentic-project)
+
+- **`git commit` e `git push` só com autorização explícita do usuário**, depois de `pnpm validate` (ou os gates da tarefa) passar e do registro no `validation_log.md`. Reforçado em `.claude/settings.json` (`ask`). Push só se o usuário pedir.
+- **Produção é somente leitura por padrão.** Teste antes em dev, cópia ou dump; escrita em prod exige confirmação explícita e rollback (`deploy.sh`/`rollback.sh`).
+- **Segredos:** nunca ler nem imprimir `.env` e `.mcp.json` (deny em `.claude/settings.json`); só `.env.example`. Para MCP externo (Gemini) envie só código e estrutura sanitizados, sem segredos, hosts/IPs internos, dados pessoais ou dumps.
+- **Contexto:** `validation_log.md` só com `tail`/`grep`; logs e saídas longas filtrados antes de entrar na conversa; exploração ampla vai para subagente, que devolve no máximo ~15 linhas (arquivos alterados, decisões, riscos, próximo passo). Sessão longa: `/handoff` e depois `/clear`.
+- **`task_state.md` é estado, não histórico:** ao fechar uma tarefa, mova a linha `[x]` para `docs/historico-tarefas.md`. Checklist de review: `docs/review-checklist.md`. Comandos: `/start`, `/handoff`, `/validate`, `/review`.
 
 ## Agent skills
 

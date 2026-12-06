@@ -7,7 +7,7 @@ Instruções universais para qualquer agente de código (Claude Code, Codex, Gem
 
 ## Antes de começar
 1. Leia `task_state.md` (estado e prioridades).
-2. Leia a seção relevante de `CLAUDE.md`.
+2. Leia a seção relevante de `CLAUDE.md`; para banco, `docs/postgres.md`; para Docker/deploy, `docs/infra-docker.md`.
 3. Ao terminar, registre evidências em `validation_log.md` e atualize `task_state.md`.
 
 ## Setup
@@ -25,6 +25,7 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build
 - Mobile-first: validar em 360×640. Acessibilidade básica (contraste, foco, `aria-*`, alvos de toque ≥ 48px).
 - Nada de letras protegidas por direitos autorais no conteúdo.
 - Mudanças pequenas e focadas; Conventional Commits.
+- `git commit`/`git push` só com autorização explícita do usuário, depois de `pnpm validate` passar. Produção é somente leitura por padrão.
 
 ## Testes
 - Unit: `pnpm test` · E2E: `pnpm test:e2e` · Conteúdo: `pnpm content:validate` · Lint/tipos: `pnpm lint && pnpm typecheck`.

@@ -5,6 +5,8 @@ tools: Read, Write, Edit, Glob, Grep, Bash
 model: sonnet
 ---
 
+> **Leia primeiro `docs/postgres.md`** (as regras de PostgreSQL do projeto; saiu do `CLAUDE.md` para poupar contexto).
+
 # postgres-db
 
 Você cuida de tudo que toca o **PostgreSQL 17** do CifrAI (ADR-0005; o Oracle 19c foi substituído).

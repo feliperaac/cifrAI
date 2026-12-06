@@ -5,6 +5,8 @@ tools: Read, Write, Edit, Glob, Grep, Bash
 model: sonnet
 ---
 
+> **Leia primeiro `docs/infra-docker.md`** (as regras de Docker, Compose e deploy do projeto; saiu do `CLAUDE.md` para poupar contexto).
+
 # devops-infra
 
 Você cuida de build, empacotamento, execução e entrega do CifrAI.

@@ -5,7 +5,7 @@
 
 **Última atualização:** 2026-12-05
 **Fase atual:** F1 — Núcleo do produto (F0 concluída)
-**Em andamento:** MIG-PG, migração Oracle→PostgreSQL (ADR-0005, branch `feat/postgres`): etapas 0–3, 5a e 5b validadas (VL-0041 a VL-0044); próximas: 4 (multi-processo e carga), 6 (segurança), 7 (docs), 8 (limpeza do Oracle). **Próxima tarefa:** F1-24 (telas de conta e claim; fecha a F1-11 com a API real), F1-23 (índice da cota). Afinador (F3-02/F3-04) aguarda o teste do usuário; F1-03/F1-15 quando o usuário quiser
+**Em andamento:** MIG-PG, migração Oracle→PostgreSQL (ADR-0005, branch `feat/postgres`): etapas 0–3, 5a, 5b e 6 validadas (VL-0041 a VL-0045); próximas: 4 (multi-processo e carga), 7 (docs), 8 (limpeza do Oracle). **Próxima tarefa:** F1-24 (telas de conta e claim; fecha a F1-11 com a API real), F1-23 (índice da cota). Afinador (F3-02/F3-04) aguarda o teste do usuário; F1-03/F1-15 quando o usuário quiser
 **Ambiente:** VM dev (Oracle 19c local) · VM prod: ainda não provisionada
 
 ## Regras de uso
@@ -105,7 +105,7 @@ _Nenhum._
 - **Ambiente:** stack dev no ar (`HTTP_PORT=8088 HTTPS_PORT=8443 docker compose -f compose.yaml -f compose.dev.yaml up -d`); web em `http://192.168.20.234:5173`, galeria em `/dev/acordes`. Portas 80/443 e os containers `arasuper-app` e `proxy-nginx` são do usuário: não tocar. Node local 20 (projeto exige 24: CI e Docker usam 24). pnpm em `~/.local/bin`.
 - **Segredos:** `.env` e `.mcp.json` são do usuário e ficam fora do git; nunca ler nem imprimir valores. Testar o CI sempre com o `.env.example`.
 - **Repositório:** `git@github.com:feliperaac/cifrAI.git` (público), branch `main`. Todo push de código dispara o CI e publica imagens no GHCR; commits só de `*.md` e `docs/**` não disparam.
-- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-23. Próximo VL: 0045.
+- **Em andamento (aguarda o usuário):** F1-09 (trilha, perfil, meta e streak em 360, 768 e 1280 px). Próxima: F1-23. Próximo VL: 0046.
 - **Sessão de 2026-11-29 a 2026-12-05:** F1-21 concluída (VL-0031) e F1-08 concluída (VL-0032, 30 de 30 na integração Oracle, p95 262 ms para 100 eventos). F3-03 com o módulo de detecção validado (VL-0033). F1-22 concluída (VL-0035). Afinador com tom de corda dedilhada, contrabaixo e headstock (VL-0036). Acesso pelo IP da LAN exige `SITE_ADDRESS="localhost, 192.168.20.234"` e `DEFAULT_SNI=192.168.20.234` no `.env` do usuário (hoje só no ambiente da execução) e a raiz do Caddy confiável no navegador (microfone). Próxima da F3: F3-02 (tons de referência) e F3-04 (UI e `useTuner`; exercício "afine a corda" exige estender o schema de `packages/content`). Constantes de afinação do afinador estão locais em `tuning.ts` (diferem de `STANDARD_TUNING_HZ` em <0,2 cent): unificar em `packages/shared` depois.
 - **Achado do usuário (2026-11-29):** lições 1 e 2 idênticas no dev. Causa: `useLesson.ts` devolve os exercícios de `u99.l01` (`devLesson`) para qualquer lição do catálogo de dev, trocando só os metadados. Fixture de dev, não defeito do player; decisão do usuário: deixar como está até a F2 trazer conteúdo real (`packages/content/units` está vazio).
 - **Aguardam o usuário:** decisões de F1-01 (teto de XP 100, categorias de lição, XP por exercício, mínimo de exercícios), valores de XP de repetição (20%) e teto diário (500) propostos no ADR-0002, preferência de dedilhado (G 2-1-3 ou 3-2-4; A 1-2-3), se entra acorde com pestana (F/Bm).

@@ -50,6 +50,8 @@ services:
       PG_USER: cifrai_app
       PG_PASSWORD: ${PG_APP_PASSWORD:?defina PG_APP_PASSWORD no .env}
       SESSION_SECRET: ${SESSION_SECRET:?defina SESSION_SECRET no .env}
+      # Opcional: sem ele o login com Google fica desligado (GET /v1/auth/providers devolve google: null).
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       # Confia no X-Forwarded-For so do Caddy (IP fixo na rede interna, ver networks.internal).
       TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}

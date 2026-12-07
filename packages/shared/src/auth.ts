@@ -142,7 +142,11 @@ export const AuthSessionResponseSchema = z.object({
 });
 export type AuthSessionResponse = z.infer<typeof AuthSessionResponseSchema>;
 
-export const MeResponseSchema = z.object({ user: AuthUserSchema });
+export const MeResponseSchema = z.object({
+  user: AuthUserSchema,
+  /** Época do progresso (ADR-0007): o app compara com a do cache para detectar reset sem sync. */
+  progressEpoch: z.number().int().min(0).default(0),
+});
 export type MeResponse = z.infer<typeof MeResponseSchema>;
 
 /** ID token do Google (JWT): ~1 a 2 KB; teto folgado contra abuso. */

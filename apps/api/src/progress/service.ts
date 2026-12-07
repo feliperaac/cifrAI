@@ -8,24 +8,15 @@ import {
   SUPPORTED_EVENT_VERSIONS,
   addDays,
   canonicalJson,
-  currentGoal,
-  deriveDay,
   eventSubjectKey,
-  extendCard,
-  goalForDay,
   isKnownReviewCardId,
   isPlausibleDuration,
   isValidTimeZone,
   lessonIdOfExercise,
   localDateOf,
-  mergeLessonProgress,
-  replayCard,
   resolveEventTime,
   streakAsOf,
-  summarizeStreak,
   type AuthUser,
-  type CardGradeEvent,
-  type CardState,
   type DerivationRules,
   type EventType,
   type AnyProgressEvent,
@@ -38,15 +29,14 @@ import {
   type SyncState,
 } from '@cifrai/shared';
 import type { ContentCatalog } from '../content/catalog.js';
+import { projectEvents, type ProjectionContext } from './projection.js';
+import { rebuildUserProjections } from './rebuild.js';
 import type {
-  DailyActivityRow,
-  LessonProgressRow,
   NewEventRow,
   ProgressStateRow,
   ProgressStore,
   ProgressTx,
   ReviewCardRow,
-  StoredLessonEvent,
 } from './types.js';
 
 type RejectCode = Extract<SyncResult['code'], string>;
@@ -63,6 +53,8 @@ export interface SyncStats {
    * recebe o mesmo codigo nos dois casos (nao revela a existencia do id); aqui so ha uma contagem.
    */
   eventIdOwnedByOther: number;
+  /** Eventos recusados por `PROGRESS_RESET` que foram guardados como orfaos (ADR-0007). */
+  orphaned: number;
 }
 
 /** Limites antiabuso do sync (F1-22). Os padroes sao os documentados no ADR-0002 (emenda). */
@@ -134,11 +126,13 @@ export class ProgressService {
   private readonly rules: DerivationRules;
   private readonly limits: SyncLimits;
   private readonly now: () => Date;
+  private readonly ctx: ProjectionContext;
 
   constructor(private readonly deps: ProgressServiceDeps) {
     this.rules = { ...DEFAULT_DERIVATION_RULES, ...deps.rules };
     this.limits = { ...DEFAULT_SYNC_LIMITS, ...deps.limits };
     this.now = deps.now ?? (() => new Date());
+    this.ctx = { catalog: deps.catalog, rules: this.rules };
   }
 
   /** Validacao estrutural de um evento, sem tocar no banco. */
@@ -221,18 +215,19 @@ export class ProgressService {
       pending.push({ ...candidate, index, rawId });
     });
 
-    const ownership = { count: 0 };
+    const counters = { ownedByOther: 0, orphaned: 0 };
     const state = await this.deps.store.transaction((tx) => {
-      // A transacao pode ser repetida pelo store: o contador comeca do zero a cada tentativa.
-      ownership.count = 0;
+      // A transacao pode ser repetida pelo store: os contadores comecam do zero a cada tentativa.
+      counters.ownedByOther = 0;
+      counters.orphaned = 0;
       return this.applyBatch(
         tx,
         user,
-        { deviceId, guestId, sentAt: req.sentAt },
+        { deviceId, guestId, sentAt: req.sentAt, progressEpoch: req.progressEpoch },
         pending,
         results,
         receivedAt,
-        ownership,
+        counters,
       );
     });
 
@@ -242,7 +237,8 @@ export class ProgressService {
       duplicate: 0,
       rejected: 0,
       codes: {},
-      eventIdOwnedByOther: ownership.count,
+      eventIdOwnedByOther: counters.ownedByOther,
+      orphaned: counters.orphaned,
     };
     for (const r of results) {
       stats[r.status] += 1;
@@ -254,23 +250,78 @@ export class ProgressService {
     };
   }
 
+  /** Linha do log para um candidato: tempo efetivo, data local e LATE (ADR-0002 item 3). */
+  private place(
+    c: Candidate,
+    user: AuthUser,
+    batch: { deviceId: string; guestId: string | null; sentAt: string },
+    device: { lastEffectiveTs: Date | null } | null,
+    receivedAt: Date,
+    guestRelaxed: boolean,
+  ): Placed {
+    const time = resolveEventTime(
+      {
+        clientTs: c.event.clientTs,
+        clientTz: c.event.clientTz,
+        sentAt: batch.sentAt,
+        receivedAt: receivedAt.toISOString(),
+        deviceLastEffectiveTs: device?.lastEffectiveTs?.toISOString() ?? null,
+        accountCreatedAt: user.createdAt,
+        guestEvent: guestRelaxed,
+      },
+      this.rules,
+    );
+    return {
+      ...c,
+      row: {
+        id: c.id,
+        userId: user.id,
+        deviceId: batch.deviceId,
+        clientSeq: c.event.clientSeq,
+        type: c.event.type,
+        schemaVersion: c.event.schemaVersion,
+        contentVersion: c.event.contentVersion,
+        subjectKey: eventSubjectKey(c.event),
+        payloadJson: JSON.stringify(c.event.payload),
+        payloadHash: c.hash,
+        clientTs: new Date(c.event.clientTs),
+        effectiveTs: new Date(time.effectiveTs),
+        receivedAt,
+        clientTz: c.event.clientTz,
+        localDate: time.localDate,
+        late: time.late,
+        guestId: batch.guestId,
+      },
+    };
+  }
+
   private async applyBatch(
     tx: ProgressTx,
     user: AuthUser,
-    batch: { deviceId: string; guestId: string | null; sentAt: string },
+    batch: {
+      deviceId: string;
+      guestId: string | null;
+      sentAt: string;
+      progressEpoch?: number | undefined;
+    },
     pending: Candidate[],
     results: SyncResult[],
     receivedAt: Date,
-    ownership: { count: number },
+    counters: { ownedByOther: number; orphaned: number },
   ): Promise<SyncState> {
-    const state = await tx.lockState(user.id, DEFAULT_DAILY_GOAL_XP);
+    let state = await tx.lockState(user.id, DEFAULT_DAILY_GOAL_XP);
+    // Com a linha travada: se um "desfazer reset" deixou as projecoes defasadas, reconstroi antes de qualquer coisa.
+    const reset = await tx.getResetState(user.id);
+    if (reset.rebuildPending) {
+      state = await rebuildUserProjections(tx, this.ctx, user.id, state, receivedAt);
+    }
     const verdictFor = (
       c: Candidate,
       existing: { userId: string; payloadHash: string },
     ): SyncResult => {
       if (existing.userId !== user.id) {
         // Mesmo codigo de um conflito de hash: o cliente nao aprende que o id existe em outra conta.
-        ownership.count += 1;
+        counters.ownedByOther += 1;
         return { eventId: c.rawId, status: 'rejected', code: 'EVENT_ID_CONFLICT' };
       }
       return existing.payloadHash === c.hash
@@ -287,6 +338,36 @@ export class ProgressService {
         if (found) results[c.index] = verdictFor(c, found);
         else fresh.push(c);
       }
+    }
+
+    // 1b. Reset de progresso (ADR-0007). Evento ja arquivado, de epoca antiga ou anterior ao reset: PROGRESS_RESET.
+    // O que o aparelho produziu offline NAO e descartado: vai para o arquivo como orfao (sem server_seq, fora das
+    // projecoes e da cota). So gera orfao se ha reset ativo; depois de um desfazer, evento de epoca antiga entra normal.
+    const orphans: Placed[] = [];
+    const orphan = (p: Placed) => {
+      results[p.index] = { eventId: p.rawId, status: 'rejected', code: 'PROGRESS_RESET' };
+      orphans.push(p);
+    };
+    const cutoff = reset.resetCutoff;
+    const device = await tx.findDevice(user.id, batch.deviceId);
+    if (fresh.length > 0 && cutoff !== null) {
+      const archived = await tx.archivedEventIds(
+        user.id,
+        fresh.map((c) => c.id),
+      );
+      const stale = batch.progressEpoch !== undefined && batch.progressEpoch < state.progressEpoch;
+      const kept: Candidate[] = [];
+      for (const c of fresh) {
+        if (archived.has(c.id)) {
+          results[c.index] = { eventId: c.rawId, status: 'rejected', code: 'PROGRESS_RESET' };
+          continue;
+        }
+        // Tempo estrito (sem o alivio do convidado): se ja e anterior ao reset, o relaxado tambem e.
+        const p = this.place(c, user, batch, device, receivedAt, false);
+        if (stale || p.row.effectiveTs.getTime() < cutoff.getTime()) orphan(p);
+        else kept.push(c);
+      }
+      fresh = kept;
     }
 
     // 2. Cota diaria (dia UTC por RECEIVED_AT, que o cliente nao controla): so eventos novos consomem;
@@ -332,43 +413,26 @@ export class ProgressService {
     }
 
     // 3. Tempo efetivo, data local e LATE; depois insercao em massa.
-    const device = await tx.findDevice(user.id, batch.deviceId);
-    const placed: Placed[] = fresh.map((c) => {
-      const time = resolveEventTime(
-        {
-          clientTs: c.event.clientTs,
-          clientTz: c.event.clientTz,
-          sentAt: batch.sentAt,
-          receivedAt: receivedAt.toISOString(),
-          deviceLastEffectiveTs: device?.lastEffectiveTs?.toISOString() ?? null,
-          accountCreatedAt: user.createdAt,
-          guestEvent: guestRelaxed,
-        },
-        this.rules,
-      );
-      return {
-        ...c,
-        row: {
-          id: c.id,
-          userId: user.id,
-          deviceId: batch.deviceId,
-          clientSeq: c.event.clientSeq,
-          type: c.event.type,
-          schemaVersion: c.event.schemaVersion,
-          contentVersion: c.event.contentVersion,
-          subjectKey: eventSubjectKey(c.event),
-          payloadJson: JSON.stringify(c.event.payload),
-          payloadHash: c.hash,
-          clientTs: new Date(c.event.clientTs),
-          effectiveTs: new Date(time.effectiveTs),
-          receivedAt,
-          clientTz: c.event.clientTz,
-          localDate: time.localDate,
-          late: time.late,
-          guestId: batch.guestId,
-        },
-      };
-    });
+    let placed: Placed[] = fresh.map((c) =>
+      this.place(c, user, batch, device, receivedAt, guestRelaxed),
+    );
+    if (cutoff !== null) {
+      // Com o alivio do convidado o tempo efetivo pode cair antes do reset mesmo quando o estrito nao caiu.
+      const [late, current] = [
+        placed.filter((p) => p.row.effectiveTs.getTime() < cutoff.getTime()),
+        placed.filter((p) => p.row.effectiveTs.getTime() >= cutoff.getTime()),
+      ];
+      late.forEach(orphan);
+      placed = current;
+    }
+
+    if (orphans.length > 0) {
+      // Ordem por id: dois lotes que se cruzam travam as PKs do arquivo na mesma ordem.
+      const rows = orphans
+        .map((p) => p.row)
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      counters.orphaned = await tx.archiveOrphans(rows);
+    }
 
     // Ordem de insercao deterministica por id: dois lotes que se cruzam travam as PKs na mesma ordem.
     placed.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -419,6 +483,7 @@ export class ProgressService {
       reviewDueCount: await tx.reviewDueCount(user.id, receivedAt),
       rulesVersion: next.rulesVersion,
       stateVersion: next.stateVersion,
+      progressEpoch: next.progressEpoch,
     };
   }
 
@@ -431,6 +496,7 @@ export class ProgressService {
     return best?.row.clientTz ?? user.timezone;
   }
 
+  /** Projecoes do lote (dobra compartilhada com o rebuild) mais o que e so do sync: aparelho e claim de convidado. */
   private async project(
     tx: ProgressTx,
     user: AuthUser,
@@ -441,124 +507,7 @@ export class ProgressService {
     today: string,
     receivedAt: Date,
   ): Promise<ProgressStateRow> {
-    const lessonOf = (id: string) => this.deps.catalog.lessonById(id);
-    // So `lesson.completed` e `daily_goal.set` alteram XP, streak, meta e licoes. Os demais tipos
-    // (exercise.answered, review.graded, practice.self_reported) ficam so no log e nao passam daqui.
-    const lessonEvents = accepted.filter((p) => p.row.type === 'lesson.completed');
-    const goalSets = accepted.filter((p) => p.row.type === 'daily_goal.set');
-
-    // Dias afetados: os dos eventos novos e, se a meta mudou, os dias recentes ja registrados.
-    const dates = new Set(lessonEvents.map((p) => p.row.localDate));
-    if (goalSets.length > 0) {
-      const windowStart = addDays(today, -this.rules.streakBackfillDays);
-      const earliest = goalSets.map((p) => p.row.localDate).sort()[0]!;
-      for (const row of await tx.dailyActivitySince(
-        user.id,
-        earliest > windowStart ? earliest : windowStart,
-      )) {
-        dates.add(row.date);
-      }
-    }
-
-    // Metas: so as dos dias afetados em diante, mais a ultima anterior (nao le o historico inteiro).
-    // Sem dia afetado, so a meta vigente importa: o `fromDate` no futuro devolve apenas a ultima.
-    const goalEvents =
-      dates.size > 0 || goalSets.length > 0
-        ? await tx.goalEvents(user.id, dates.size > 0 ? [...dates].sort()[0]! : '9999-12-31')
-        : [];
-
-    let xpDelta = 0;
-    let streakChanged = false;
-    if (dates.size > 0) {
-      const list = [...dates];
-      const oldRows = await tx.dailyActivity(user.id, list);
-      const stored = await tx.lessonEventsForDays(user.id, list);
-      const oldByDate = new Map(oldRows.map((r) => [r.date, r]));
-      const byDate = new Map<string, StoredLessonEvent[]>();
-      for (const e of stored) byDate.set(e.localDate, [...(byDate.get(e.localDate) ?? []), e]);
-
-      const changed: DailyActivityRow[] = [];
-      for (const [date, events] of byDate) {
-        const day = deriveDay(events, lessonOf, goalForDay(goalEvents, date), this.rules);
-        const row: DailyActivityRow = {
-          date,
-          xp: day.xp,
-          lessonsCompleted: day.lessonsCompleted,
-          goalXp: day.goalXp,
-          goalMet: day.goalMet,
-          countsForStreak: day.countsForStreak,
-        };
-        const old = oldByDate.get(date);
-        xpDelta += row.xp - (old?.xp ?? 0);
-        if ((old?.countsForStreak ?? false) !== row.countsForStreak) streakChanged = true;
-        if (!old || JSON.stringify(old) !== JSON.stringify(row)) changed.push(row);
-      }
-      if (changed.length > 0) await tx.upsertDailyActivity(user.id, changed);
-    }
-
-    if (lessonEvents.length > 0) {
-      // Progresso por licao: soma os eventos NOVOS (plausiveis) ao que ja esta gravado. Igual a reler o
-      // log inteiro, porque o log so cresce e cada evento entra uma vez (idempotencia por eventId).
-      const lessonIds = [...new Set(lessonEvents.map((p) => p.row.subjectKey))];
-      const current = new Map(
-        (await tx.lessonProgress(user.id, lessonIds)).map((r) => [r.lessonId, r]),
-      );
-      const rows: LessonProgressRow[] = [];
-      for (const lessonId of lessonIds) {
-        const lesson = lessonOf(lessonId);
-        const added = lessonEvents
-          .filter(
-            (p) =>
-              p.row.subjectKey === lessonId &&
-              lesson !== undefined &&
-              isPlausibleDuration(
-                (p.event.payload as { durationSeconds: number }).durationSeconds,
-                lesson.exerciseCount,
-                this.rules.minSecondsPerExercise,
-              ),
-          )
-          .map((p) => {
-            const payload = p.event.payload as {
-              exercisesTotal: number;
-              exercisesCorrect: number;
-            };
-            return {
-              effectiveTs: p.row.effectiveTs.toISOString(),
-              exercisesTotal: payload.exercisesTotal,
-              exercisesCorrect: payload.exercisesCorrect,
-            };
-          });
-        const prev = current.get(lessonId);
-        const derived = mergeLessonProgress(
-          prev && prev.firstCompletedAt && prev.lastCompletedAt
-            ? {
-                completions: prev.completions,
-                bestScore: prev.bestScore,
-                firstCompletedAt: prev.firstCompletedAt.toISOString(),
-                lastCompletedAt: prev.lastCompletedAt.toISOString(),
-              }
-            : null,
-          added,
-        );
-        if (derived && added.length > 0) {
-          rows.push({
-            lessonId,
-            completions: derived.completions,
-            bestScore: derived.bestScore,
-            firstCompletedAt: new Date(derived.firstCompletedAt),
-            lastCompletedAt: new Date(derived.lastCompletedAt),
-          });
-        }
-      }
-      if (rows.length > 0) await tx.upsertLessonProgress(user.id, rows);
-    }
-
-    await this.projectReviews(tx, user.id, accepted);
-
-    const summary = streakChanged
-      ? summarizeStreak(await tx.streakDays(user.id))
-      : { current: state.streakCurrent, best: state.streakBest, lastDate: state.streakLastDate };
-
+    const next = await projectEvents(tx, this.ctx, user.id, state, accepted, today);
     const maxEffective = accepted.map((p) => p.row.effectiveTs.toISOString()).reduce(maxIso);
     const lastEffective = device?.lastEffectiveTs
       ? new Date(maxIso(device.lastEffectiveTs.toISOString(), maxEffective))
@@ -566,88 +515,7 @@ export class ProgressService {
     const lastSeq = Math.max(device?.lastClientSeq ?? 0, ...accepted.map((p) => p.row.clientSeq));
     await tx.upsertDevice(user.id, batch.deviceId, lastEffective, lastSeq, receivedAt);
     if (batch.guestId !== null) await tx.addGuestClaimCount(batch.guestId, accepted.length);
-
-    return {
-      xpTotal: Math.max(0, state.xpTotal + xpDelta),
-      streakCurrent: summary.current,
-      streakBest: Math.max(summary.best, state.streakBest),
-      streakLastDate: summary.lastDate,
-      dailyGoalXp: goalSets.length > 0 ? currentGoal(goalEvents) : state.dailyGoalXp,
-      rulesVersion: RULES_VERSION,
-      stateVersion: state.stateVersion + 1,
-    };
-  }
-
-  /**
-   * Revisao espacada (ADR-0002 item 4). SM-2 depende da ordem, entao o cartao e sempre o resultado da dobra
-   * das notas em ordem canonica. Caminho rapido: notas novas todas POSTERIORES ao ultimo `lastReviewedAt` do
-   * cartao somam sobre a projecao gravada. Qualquer outro caso (fora de ordem, empate, cartao sem linha ou
-   * empate entre as novas) faz replay LOCALIZADO: so as notas daquele `(userId, cardId)` no log, que ja
-   * inclui as recem-inseridas e as LATE. Nunca relê o historico do usuario.
-   */
-  private async projectReviews(tx: ProgressTx, userId: string, accepted: Placed[]): Promise<void> {
-    const byCard = new Map<string, CardGradeEvent[]>();
-    for (const p of accepted) {
-      if (p.row.type !== 'review.graded') continue;
-      const grade = (p.event.payload as { grade: number }).grade;
-      const list = byCard.get(p.row.subjectKey) ?? [];
-      // serverSeq real so existe no banco; o placeholder 0 so e usado se nao houver empate (ver abaixo).
-      list.push({
-        grade,
-        effectiveTs: p.row.effectiveTs.toISOString(),
-        deviceId: p.row.deviceId,
-        clientSeq: p.row.clientSeq,
-        serverSeq: 0,
-      });
-      byCard.set(p.row.subjectKey, list);
-    }
-    if (byCard.size === 0) return;
-
-    const cardIds = [...byCard.keys()];
-    const current = new Map((await tx.reviewCards(userId, cardIds)).map((c) => [c.cardId, c]));
-    const toState = (row: ReviewCardRow | undefined): CardState | null =>
-      row && row.lastReviewedAt
-        ? {
-            easiness: row.easiness,
-            intervalDays: row.intervalDays,
-            repetitions: row.repetitions,
-            dueAt: row.dueAt.toISOString(),
-            lastReviewedAt: row.lastReviewedAt.toISOString(),
-          }
-        : null;
-    const hasTie = (events: CardGradeEvent[]) =>
-      new Set(events.map((e) => `${e.effectiveTs}|${e.deviceId}|${e.clientSeq}`)).size !==
-      events.length;
-
-    const results = new Map<string, CardState | null>();
-    const needReplay: string[] = [];
-    for (const [cardId, added] of byCard) {
-      const extended = hasTie(added) ? null : extendCard(toState(current.get(cardId)), added);
-      if (extended) results.set(cardId, extended);
-      else needReplay.push(cardId);
-    }
-    if (needReplay.length > 0) {
-      const log = new Map<string, CardGradeEvent[]>();
-      for (const e of await tx.reviewEventsForCards(userId, needReplay)) {
-        const key = e.cardId;
-        log.set(key, [...(log.get(key) ?? []), e]);
-      }
-      for (const cardId of needReplay) results.set(cardId, replayCard(log.get(cardId) ?? []));
-    }
-
-    const rows: ReviewCardRow[] = [];
-    for (const [cardId, card] of results) {
-      if (!card) continue;
-      rows.push({
-        cardId,
-        easiness: card.easiness,
-        intervalDays: card.intervalDays,
-        repetitions: card.repetitions,
-        dueAt: new Date(card.dueAt),
-        lastReviewedAt: new Date(card.lastReviewedAt),
-      });
-    }
-    await tx.upsertReviewCards(userId, rows);
+    return next;
   }
 
   /** `GET /v1/review/due`: cartoes vencidos agora, do mais atrasado ao menos. */
@@ -661,12 +529,33 @@ export class ProgressService {
     };
   }
 
+  /**
+   * Depois de "desfazer reset" as projecoes estao defasadas (`rebuild_pending`): reconstroi por replay sob
+   * FOR UPDATE antes de ler (ADR-0007). A leitura barata fora da transacao evita travar o caminho normal.
+   */
+  private async rebuildIfPending(userId: string, now: Date): Promise<void> {
+    if (!(await this.deps.store.resetState(userId)).rebuildPending) return;
+    await this.deps.store.transaction(async (tx) => {
+      const state = await tx.lockState(userId, DEFAULT_DAILY_GOAL_XP);
+      // Revalida com a linha travada: outro pedido pode ter reconstruido enquanto esperavamos.
+      if ((await tx.getResetState(userId)).rebuildPending) {
+        await rebuildUserProjections(tx, this.ctx, userId, state, now);
+      }
+    });
+  }
+
+  /** `progress_epoch` atual (para `GET /v1/auth/me`). */
+  async progressEpoch(userId: string): Promise<number> {
+    return (await this.deps.store.resetState(userId)).progressEpoch;
+  }
+
   /** `GET /v1/progress`: estado completo. O "hoje" vem de `tz` (padrao: fuso do perfil). */
   async getProgress(
     user: AuthUser,
     query: { tz?: string | undefined; days: number },
   ): Promise<ProgressResponse> {
     const now = this.now();
+    await this.rebuildIfPending(user.id, now);
     const today = localDateOf(now.toISOString(), query.tz ?? user.timezone);
     const from = addDays(today, -(query.days - 1));
     const snap = await this.deps.store.snapshot(user.id, from, now);
@@ -690,6 +579,7 @@ export class ProgressService {
         reviewDueCount: snap.reviewDueCount,
         rulesVersion: base?.rulesVersion ?? RULES_VERSION,
         stateVersion: base?.stateVersion ?? 0,
+        progressEpoch: base?.progressEpoch ?? 0,
       },
       lessons: snap.lessons.map((l) => ({
         lessonId: l.lessonId,

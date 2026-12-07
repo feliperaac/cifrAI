@@ -10,7 +10,7 @@ import { ApiError, NetworkError, type ApiClient } from './apiClient';
 import { nextRetryDelayMs, RETRY_AFTER_MAX_MS } from './backoff';
 import type { SessionMode, SessionStore } from './session';
 import { readSnapshot, snapshotEnvelope } from './snapshotCache';
-import type { ProgressStorage, Scope } from './types';
+import { PROGRESS_RESET_CODE, type ProgressStorage, type Scope } from './types';
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error' | 'session-expired';
 
@@ -192,20 +192,24 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
   async function drain(
     scope: Scope,
     guestId?: string,
-  ): Promise<{ lastState: SyncState | null; acked: number }> {
+  ): Promise<{ lastState: SyncState | null; acked: number; resetSeen: boolean }> {
     let lastState: SyncState | null = null;
     let acked = 0;
+    let resetSeen = false;
     let maxEvents = SYNC_MAX_EVENTS;
     for (;;) {
       const records = await storage.list(scope);
       if (records.length === 0) break;
       const batch = takeBatch(records, maxEvents);
       const { deviceId } = await storage.identity();
+      // Época que este aparelho conhece (cache do último GET /v1/progress); sem cache, o servidor decide só pelo tempo.
+      const progressEpoch = (await readSnapshot(storage))?.state.progressEpoch;
       let response: SyncResponse;
       try {
         response = await api.sync({
           deviceId,
           sentAt: iso(),
+          ...(progressEpoch === undefined ? {} : { progressEpoch }),
           ...(guestId === undefined ? {} : { guestClaim: { guestId } }),
           events: batch.map((record) => record.event),
         });
@@ -226,6 +230,7 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
         const result = results.get(event.eventId);
         if (result === undefined) unanswered += 1;
         else if (result.status === 'rejected') {
+          if (result.code === PROGRESS_RESET_CODE) resetSeen = true;
           rejected.push({ eventId: event.eventId, code: result.code ?? 'REJECTED' });
         } else accepted.push(event.eventId);
       }
@@ -235,7 +240,7 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
       // Servidor que não responde por evento: não repete em laço apertado nem apaga o que não foi confirmado.
       if (unanswered > 0) throw new ApiError(200, 'BAD_RESPONSE', 'Resultados incompletos.');
     }
-    return { lastState, acked };
+    return { lastState, acked, resetSeen };
   }
 
   async function refreshSnapshot(
@@ -313,16 +318,22 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
     try {
       let acked = 0;
       let lastState: SyncState | null = null;
+      let resetSeen = false;
       if (claimRequested) {
         const { guestId } = await storage.identity();
         const claimed = await drain('guest', guestId);
         acked += claimed.acked;
+        resetSeen ||= claimed.resetSeen;
         lastState = claimed.lastState ?? lastState;
         if ((await storage.counts()).guest === 0) claimRequested = false;
       }
       const sent = await drain('account');
       acked += sent.acked;
+      resetSeen ||= sent.resetSeen;
       lastState = sent.lastState ?? lastState;
+      // ADR-0007: so depois de o servidor confirmar o reset (e guardar os eventos como orfaos) o cache e descartado;
+      // sem cache o refreshSnapshot abaixo baixa o estado novo. A UI de aviso e da F1-26.8.
+      if (resetSeen) await storage.resetAccountProgress();
       await refreshSnapshot(lastState, acked, reason);
       attempt = 0;
       backoffUntil = 0;

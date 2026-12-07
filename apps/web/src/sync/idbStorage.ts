@@ -5,6 +5,7 @@ import {
   type AckedEntry,
   type Identity,
   type QuarantinedEvent,
+  PROGRESS_RESET_CODE,
   type RawProgressStorage,
   type Scope,
 } from './types';
@@ -223,6 +224,19 @@ export function createIndexedDbStorage(factory: IDBFactory): RawProgressStorage 
         for (const entry of overflow) {
           if (entry.ackSeq <= coversAckSeq) acked.delete(entry.eventId);
         }
+      }),
+
+    resetAccountProgress: () =>
+      tx([ACKED, QUARANTINE, META], 'readwrite', async (t) => {
+        t.objectStore(ACKED).clear();
+        const quarantine = t.objectStore(QUARANTINE);
+        const all = (await request(quarantine.getAll())) as QuarantinedEvent[];
+        for (const entry of all) {
+          if (entry.scope === 'account' && entry.code === PROGRESS_RESET_CODE) {
+            quarantine.delete(entry.eventId);
+          }
+        }
+        t.objectStore(META).delete('snapshot');
       }),
 
     wipeAccount: () =>

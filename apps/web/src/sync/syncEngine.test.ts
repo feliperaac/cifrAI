@@ -206,21 +206,25 @@ describe('envio da conta', () => {
 });
 
 describe('rejeições definitivas (quarentena)', () => {
-  it.each(SYNC_REJECT_CODES)('%s: sai do outbox e fica guardado com o motivo', async (code) => {
-    const api = fakeApi((req) =>
-      req.events.map((e) => ({ eventId: e['eventId'] as string, status: 'rejected', code })),
-    );
-    const h = await setup(api);
-    const id = await addLesson(h.storage, 'account');
-    await h.engine.run('manual');
-    expect(await h.storage.list('account')).toEqual([]);
-    const quarantine = await h.storage.listQuarantine();
-    expect(quarantine).toHaveLength(1);
-    expect(quarantine[0]).toMatchObject({ eventId: id, code, scope: 'account' });
-    expect(quarantine[0]?.record.event.eventId).toBe(id);
-    expect(status(h)).toMatchObject({ status: 'idle', quarantined: 1, pending: 0 });
-    expect(api.syncCalls).toHaveLength(1); // não tenta de novo
-  });
+  // PROGRESS_RESET tem tratamento proprio (cache e quarentena sao limpos): ver 'reset de progresso' abaixo.
+  it.each(SYNC_REJECT_CODES.filter((code) => code !== 'PROGRESS_RESET'))(
+    '%s: sai do outbox e fica guardado com o motivo',
+    async (code) => {
+      const api = fakeApi((req) =>
+        req.events.map((e) => ({ eventId: e['eventId'] as string, status: 'rejected', code })),
+      );
+      const h = await setup(api);
+      const id = await addLesson(h.storage, 'account');
+      await h.engine.run('manual');
+      expect(await h.storage.list('account')).toEqual([]);
+      const quarantine = await h.storage.listQuarantine();
+      expect(quarantine).toHaveLength(1);
+      expect(quarantine[0]).toMatchObject({ eventId: id, code, scope: 'account' });
+      expect(quarantine[0]?.record.event.eventId).toBe(id);
+      expect(status(h)).toMatchObject({ status: 'idle', quarantined: 1, pending: 0 });
+      expect(api.syncCalls).toHaveLength(1); // não tenta de novo
+    },
+  );
 
   it('lote misto: aceitos e duplicados saem, o rejeitado vai à quarentena', async () => {
     let ids: string[] = [];
@@ -567,3 +571,83 @@ describe('reconciliação com o servidor', () => {
     expect(status(h).status).toBe('error');
   });
 });
+
+describe('reset de progresso (ADR-0007)', () => {
+  const resetAll = (req: { events: Record<string, unknown>[] }): SyncResult[] =>
+    req.events.map((e) => ({
+      eventId: e['eventId'] as string,
+      status: 'rejected',
+      code: 'PROGRESS_RESET',
+    }));
+
+  it('época antiga: manda a época do cache; com PROGRESS_RESET limpa cache e quarentena e baixa o estado novo, sem perder escrita posterior', async () => {
+    let epoch = 0;
+    let rejectAll = false;
+    const api = fakeApi(
+      (req) => (rejectAll ? resetAll(req) : undefined),
+      () => snapshotOf({ state: syncState({ progressEpoch: epoch }) }),
+    );
+    const h = await setup(api);
+    await h.engine.run('manual'); // sem eventos: só baixa o snapshot (época 0)
+    expect(await readSnapshotEpoch(h.storage)).toBe(0);
+
+    // O servidor reiniciou o progresso (época 1); o aparelho ainda não sabe.
+    epoch = 1;
+    rejectAll = true;
+    const offline = await addLesson(h.storage, 'account');
+    await h.engine.run('manual');
+    expect(api.syncCalls[0]).toMatchObject({ progressEpoch: 0 });
+    // fila e quarentena limpas só depois da confirmação do servidor; cache já é o da época nova
+    expect(await h.storage.list('account')).toEqual([]);
+    expect(await h.storage.listQuarantine()).toEqual([]);
+    expect(await readSnapshotEpoch(h.storage)).toBe(1);
+    expect(await h.storage.listUnreflected()).toEqual([]);
+    expect(status(h)).toMatchObject({ status: 'idle', pending: 0, quarantined: 0 });
+
+    // próximo envio já usa a época nova e o evento escrito depois do reset é aceito
+    rejectAll = false;
+    const later = await addLesson(h.storage, 'account');
+    await h.engine.run('manual');
+    expect(api.syncCalls.at(-1)).toMatchObject({ progressEpoch: 1 });
+    expect(await h.storage.list('account')).toEqual([]);
+    expect(await h.storage.listQuarantine()).toEqual([]);
+    expect(api.syncCalls.at(-1)?.events.map((e) => e['eventId'])).toEqual([later]);
+    expect(offline).not.toBe(later);
+  });
+
+  it('sem confirmação do servidor (rede cai) NADA é apagado: fila e cache ficam como estavam', async () => {
+    const api = fakeApi(
+      () => {
+        throw new NetworkError();
+      },
+      () => snapshotOf(),
+    );
+    const h = await setup(api);
+    await h.storage.writeMeta('snapshot', { snapshot: snapshotOf(), coversAckSeq: 0 });
+    const id = await addLesson(h.storage, 'account');
+    await h.engine.run('manual');
+    expect(idsOf(await h.storage.list('account'))).toEqual([id]);
+    expect(await readSnapshotEpoch(h.storage)).toBe(0);
+  });
+
+  it('cache antigo sem progressEpoch vale época 0', async () => {
+    const api = fakeApi();
+    const h = await setup(api);
+    const legacyState: Record<string, unknown> = { ...syncState() };
+    delete legacyState['progressEpoch'];
+    await h.storage.writeMeta('snapshot', {
+      snapshot: { ...snapshotOf(), state: legacyState },
+      coversAckSeq: 0,
+    });
+    await addLesson(h.storage, 'account');
+    await h.engine.run('manual');
+    expect(api.syncCalls[0]).toMatchObject({ progressEpoch: 0 });
+  });
+});
+
+async function readSnapshotEpoch(storage: ProgressStorage): Promise<number | undefined> {
+  const stored = (await storage.readMeta('snapshot')) as {
+    snapshot?: { state?: { progressEpoch?: number } };
+  } | null;
+  return stored?.snapshot?.state?.progressEpoch;
+}

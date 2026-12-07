@@ -45,6 +45,8 @@ export interface AuthRoutesOptions {
   limits: AuthLimits;
   /** Client ID publico do Google; ausente = login Google desligado (`providers.google = null`). */
   googleClientId?: string | undefined;
+  /** Epoca do progresso do usuario (ADR-0007) para `GET /v1/auth/me`; ausente = 0. */
+  progressEpoch?: ((userId: string) => Promise<number>) | undefined;
 }
 
 export function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
@@ -91,6 +93,7 @@ const emailKey = (email: string) => createHash('sha256').update(email).digest('h
 
 export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void {
   const { auth, limits } = opts;
+  const progressEpoch = opts.progressEpoch ?? (() => Promise.resolve(0));
   const rateLimitConfig = (l: { max: number; windowMs: number }) => ({
     rateLimit: { max: l.max, timeWindow: l.windowMs },
   });
@@ -200,7 +203,10 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
       if (cred.via === 'cookie') clearSessionCookie(reply);
       throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
     }
-    const body = MeResponseSchema.parse({ user: session.user });
+    const body = MeResponseSchema.parse({
+      user: session.user,
+      progressEpoch: await progressEpoch(session.user.id),
+    });
     if (session.refreshed && cred.via === 'cookie') {
       setSessionCookie(reply, cred.token, session.expiresAt);
     }

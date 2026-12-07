@@ -40,6 +40,9 @@ export interface StorageCounts {
 
 export type MetaKey = 'session' | 'snapshot';
 
+/** Codigo de rejeicao do servidor para evento de epoca antiga ou anterior a um reset de progresso (ADR-0007). */
+export const PROGRESS_RESET_CODE = 'PROGRESS_RESET';
+
 /** Quantos ids já confirmados ficam para a idempotência local (o mesmo `eventId` não grava duas vezes). */
 export const ACK_RETENTION = 500;
 
@@ -69,6 +72,11 @@ export interface RawProgressStorage {
   writeMeta(key: MetaKey, value: unknown): Promise<void>;
   /** Grava o estado do servidor e libera os confirmados com `ackSeq <= coversAckSeq`. */
   applySnapshot(snapshot: unknown, coversAckSeq: number): Promise<void>;
+  /**
+   * Servidor confirmou `PROGRESS_RESET` (ADR-0007): apaga cache (snapshot), confirmados e a quarentena de conta com
+   * esse codigo. NAO apaga o outbox (o que foi escrito depois ainda vai ser enviado) nem a sessao.
+   */
+  resetAccountProgress(): Promise<void>;
   /** Logout: apaga outbox/cache/quarentena/sessão da conta. O outbox do convidado fica. */
   wipeAccount(): Promise<void>;
   /** "Descartar" no prompt de claim: apaga só o outbox do convidado (a identidade do aparelho fica). */

@@ -46,3 +46,4 @@
 - [x] F1-26.1 `postgres-db` Migrações V012 a V015: papel `cifrai_backoffice`, tabelas `admin_accounts`, `admin_sessions`, `admin_audit_log` (gatilho + hash), `user_auth_events`, `sync_batches`, `progress_events_archive`, `progress_resets`, `deletion_ledger`, colunas `disabled_at`/`deletion_scheduled_for`/`progress_epoch`, views sanitizadas; REVOKE explícito para `cifrai_app`. Aceite: aplica do zero e sobre o estado anterior; teste de privilégios dos dois papéis (VL-0060)
 
 - [x] F1-26.2 `postgres-db` Funções `SECURITY DEFINER` (revogar sessões, desativar, limpar/desfazer progresso, agendar/cancelar/executar exclusão, purgar logs), `search_path` fixo. Aceite: ação e auditoria na mesma transação; UPDATE na auditoria falha até como `cifrai_mig` (VL-0061)
+- [x] F1-26.3 `backend-api` Extrair `rebuildUserProjections` do sync; `PROGRESS_RESET` e `progressEpoch` (altera o ADR-0002). Aceite: propriedade "limpar e desfazer devolve o estado idêntico" (VL-0062)

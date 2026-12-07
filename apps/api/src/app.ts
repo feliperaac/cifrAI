@@ -143,12 +143,6 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   // Escopo unico de /v1: credencial + CSRF/Origin valem para toda rota registrada aqui dentro.
   await app.register(async (v1) => {
     registerCredentials(v1, { allowedOrigins: config.allowedOrigins });
-    authRoutes(v1, {
-      auth,
-      limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS,
-      googleClientId: googleVerifier ? config.googleClientId : undefined,
-    });
-
     const cfg = config.progress ?? DEFAULT_PROGRESS_CONFIG;
     const catalog = opts.catalog ?? emptyCatalog();
     const progress = new ProgressService({
@@ -164,6 +158,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       },
       ...(opts.now ? { now: opts.now } : {}),
     });
+    authRoutes(v1, {
+      auth,
+      limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS,
+      googleClientId: googleVerifier ? config.googleClientId : undefined,
+      progressEpoch: (userId) => progress.progressEpoch(userId),
+    });
+
     const guard = registerUserGuard(v1, auth);
     progressRoutes(v1, {
       progress,

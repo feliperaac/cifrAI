@@ -16,6 +16,11 @@ export const SyncRequestSchema = z.strictObject({
   /** Relógio do cliente no envio; o servidor corrige o `clientTs` pela diferença (skew). */
   sentAt: z.iso.datetime({ message: 'sentAt deve ser ISO-8601 em UTC (sufixo Z).' }),
   guestClaim: z.strictObject({ guestId: EventUuidSchema }).optional(),
+  /**
+   * Época do progresso que o cliente conhece (ADR-0007). Menor que a do servidor com reset ativo: os
+   * eventos são recusados com `PROGRESS_RESET` e guardados como órfãos. Ausente = cliente antigo.
+   */
+  progressEpoch: z.number().int().min(0).optional(),
   events: z
     .array(z.looseObject({ eventId: EventUuidSchema }))
     .min(1)
@@ -41,6 +46,8 @@ export const SYNC_REJECT_CODES = [
   'GUEST_CLAIM_LIMIT',
   'DAILY_QUOTA_EXCEEDED',
   'DEVICE_MISMATCH',
+  /** Reset de progresso (ADR-0007): o evento fica arquivado como órfão no servidor; o cliente limpa cache e fila. */
+  'PROGRESS_RESET',
 ] as const;
 /** Avisos em eventos aceitos. */
 export const SYNC_WARNING_CODES = ['IMPLAUSIBLE_DURATION'] as const;
@@ -67,6 +74,8 @@ export const SyncStateSchema = z.object({
   reviewDueCount: z.number().int().min(0),
   rulesVersion: z.number().int().min(1),
   stateVersion: z.number().int().min(0),
+  /** Sobe a cada reset ou desfazer de progresso (ADR-0007). Cache antigo sem o campo vale 0. */
+  progressEpoch: z.number().int().min(0).default(0),
 });
 export type SyncState = z.infer<typeof SyncStateSchema>;
 

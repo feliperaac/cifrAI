@@ -54,6 +54,7 @@ export const syncState = (over: Partial<SyncState> = {}): SyncState => ({
   reviewDueCount: 0,
   rulesVersion: 1,
   stateVersion: 1,
+  progressEpoch: 0,
   ...over,
 });
 

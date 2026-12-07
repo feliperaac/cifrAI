@@ -9,6 +9,30 @@ export interface ProgressStateRow {
   dailyGoalXp: number;
   rulesVersion: number;
   stateVersion: number;
+  /** Sobe a cada reset/desfazer (ADR-0007); so o banco o altera, o sync apenas o repassa. */
+  progressEpoch: number;
+}
+
+/** `sync_get_reset_state`: o que o sync precisa saber do reset de progresso (ADR-0007). */
+export interface ResetState {
+  progressEpoch: number;
+  /** `reset_at` do reset mais recente nao desfeito; null = nenhum reset ativo. */
+  resetCutoff: Date | null;
+  /** true depois de `bo_undo_progress_reset`: as projecoes nao refletem o log. */
+  rebuildPending: boolean;
+}
+
+/** Evento do log como a dobra o le no replay (`payload` ja em objeto). */
+export interface ReplayEvent {
+  row: {
+    type: string;
+    subjectKey: string;
+    localDate: string;
+    effectiveTs: Date;
+    clientSeq: number;
+    deviceId: string;
+  };
+  event: { payload: unknown };
 }
 
 export interface ExistingEvent {
@@ -136,6 +160,18 @@ export interface ProgressTx {
     now: Date,
   ): Promise<void>;
   saveState(userId: string, state: ProgressStateRow, now: Date): Promise<void>;
+  /** `sync_get_reset_state` (funcao SECURITY DEFINER; o app nao le as tabelas de reset). */
+  getResetState(userId: string): Promise<ResetState>;
+  /** `sync_archived_event_ids`: ids do usuario ja arquivados por reset. */
+  archivedEventIds(userId: string, ids: string[]): Promise<Set<string>>;
+  /** `sync_archive_orphan_events`: guarda como orfaos (`orphaned_by_reset`); devolve quantos gravou. */
+  archiveOrphans(rows: NewEventRow[]): Promise<number>;
+  /** Replay: apaga `daily_activity`, `lesson_progress` e `review_cards` do usuario. */
+  clearProjections(userId: string): Promise<void>;
+  /** Replay: eventos que a dobra consome (lesson.completed, daily_goal.set, review.graded), todo o log. */
+  replayEvents(userId: string): Promise<ReplayEvent[]>;
+  /** Limpa `rebuild_pending` (so depois do replay, na mesma transacao). */
+  markRebuilt(userId: string): Promise<void>;
   reviewDueCount(userId: string, now: Date): Promise<number>;
 }
 
@@ -151,6 +187,8 @@ export interface ProgressStore {
   transaction<T>(fn: (tx: ProgressTx) => Promise<T>): Promise<T>;
   /** Leitura consistente para `GET /v1/progress`. */
   snapshot(userId: string, historyFrom: string, now: Date): Promise<ProgressSnapshot>;
+  /** Leitura simples (sem trava) para decidir se `GET /v1/progress` precisa reconstruir antes de ler. */
+  resetState(userId: string): Promise<ResetState>;
   /** Cartoes vencidos (`DUE_AT <= now`) por vencimento, e o total de vencidos. */
   dueCards(
     userId: string,

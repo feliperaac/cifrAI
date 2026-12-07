@@ -5,6 +5,7 @@ import { AuthService } from '../auth/service.js';
 import type { Database } from '../db/postgres.js';
 import { collectingStream } from '../test-support/auth-http-suite.js';
 import { defineGoogleHttpSuite } from '../test-support/google-http-suite.js';
+import { createMemoryProgressStore } from '../test-support/memory-progress-store.js';
 import { createMemoryAuthStore } from '../test-support/memory-auth-store.js';
 
 const SECRET = 'segredo-de-teste-com-mais-de-32-caracteres';
@@ -33,6 +34,7 @@ describe('rotas /v1/auth Google e idade (store em memoria, verificador jose real
         googleClientId: googleConfigured ? fixture.clientId : undefined,
       },
       db,
+      progressStore: createMemoryProgressStore().store,
       authService: new AuthService({
         store,
         hasher: createArgon2Hasher(),

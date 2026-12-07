@@ -3,6 +3,7 @@ import { buildApp } from '../app.js';
 import { createArgon2Hasher } from '../auth/password.js';
 import { AuthService } from '../auth/service.js';
 import type { Database } from '../db/postgres.js';
+import { createMemoryProgressStore } from '../test-support/memory-progress-store.js';
 import { createMemoryAuthStore } from '../test-support/memory-auth-store.js';
 import { collectingStream, defineAuthHttpSuite } from '../test-support/auth-http-suite.js';
 
@@ -30,6 +31,7 @@ describe('rotas /v1/auth (store em memoria)', () => {
         allowedOrigins: allowedOrigins ?? [],
       },
       db,
+      progressStore: createMemoryProgressStore().store,
       authService: new AuthService({ store, hasher: createArgon2Hasher(), sessionSecret: SECRET }),
       authLimits: limits,
       logStream: log.stream,

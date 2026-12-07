@@ -9,6 +9,7 @@ import {
   type AckedEntry,
   type RawProgressStorage,
   type Scope,
+  PROGRESS_RESET_CODE,
 } from './types';
 import type { StoredRecord } from '../progress/eventStore';
 
@@ -96,6 +97,14 @@ export function createMemoryRawStorage(): RawProgressStorage {
         .sort((a, b) => a.ackSeq - b.ackSeq)
         .slice(0, Math.max(0, acked.size - ACK_RETENTION));
       for (const entry of overflow) if (entry.record === null) acked.delete(entry.eventId);
+      return Promise.resolve();
+    },
+    resetAccountProgress() {
+      acked.clear();
+      for (const [id, q] of quarantine) {
+        if (q.scope === 'account' && q.code === PROGRESS_RESET_CODE) quarantine.delete(id);
+      }
+      meta.delete('snapshot');
       return Promise.resolve();
     },
     wipeAccount() {
@@ -189,6 +198,7 @@ export function createProgressStorage(options: CreateStorageOptions = {}): Progr
     readMeta: (key) => guarded((s) => s.readMeta(key), false),
     writeMeta: (key, value) => guarded((s) => s.writeMeta(key, value), true),
     applySnapshot: (snapshot, covers) => guarded((s) => s.applySnapshot(snapshot, covers), true),
+    resetAccountProgress: () => guarded((s) => s.resetAccountProgress(), true),
     wipeAccount: () => guarded((s) => s.wipeAccount(), true),
     discardGuest: () => guarded((s) => s.discardGuest(), true),
     wipeAll: () => guarded((s) => s.wipeAll(), true),

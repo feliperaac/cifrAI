@@ -1,5 +1,7 @@
 import type { Database, PoolClient } from '../db/postgres.js';
 import type {
+  ResetState,
+  ReplayEvent,
   DailyActivityRow,
   DeviceRow,
   ExistingEvent,
@@ -33,9 +35,10 @@ interface StateRow {
   daily_goal_xp: number;
   rules_version: number;
   state_version: number;
+  progress_epoch: number;
 }
 
-const STATE_COLUMNS = `xp_total, streak_current, streak_best, streak_last_date, daily_goal_xp, rules_version, state_version`;
+const STATE_COLUMNS = `xp_total, streak_current, streak_best, streak_last_date, daily_goal_xp, rules_version, state_version, progress_epoch`;
 
 const toState = (r: StateRow): ProgressStateRow => ({
   xpTotal: r.xp_total,
@@ -45,6 +48,7 @@ const toState = (r: StateRow): ProgressStateRow => ({
   dailyGoalXp: r.daily_goal_xp,
   rulesVersion: r.rules_version,
   stateVersion: r.state_version,
+  progressEpoch: r.progress_epoch,
 });
 
 interface ActivityDbRow {
@@ -142,6 +146,28 @@ const toCard = (r: CardDbRow): ReviewCardRow => ({
 
 /** Mesmo limite do CHECK (`char_length(payload) <= 4000`): falha com erro claro em vez de 23514 generico. */
 const MAX_PAYLOAD_CHARS = 4000;
+
+interface ResetStateDbRow {
+  progress_epoch: number;
+  reset_cutoff: Date | null;
+  rebuild_pending: boolean;
+}
+
+/** So as funcoes `sync_*` tocam nas tabelas de reset/arquivo: o `cifrai_app` nao tem GRANT nelas (ADR-0007). */
+async function readResetState(conn: PoolClient, userId: string): Promise<ResetState> {
+  const r = await conn.query<ResetStateDbRow>(
+    `SELECT progress_epoch, reset_cutoff, rebuild_pending FROM sync_get_reset_state($1::uuid)`,
+    [userId],
+  );
+  const row = r.rows[0];
+  return row
+    ? {
+        progressEpoch: row.progress_epoch,
+        resetCutoff: row.reset_cutoff,
+        rebuildPending: row.rebuild_pending,
+      }
+    : { progressEpoch: 0, resetCutoff: null, rebuildPending: false };
+}
 
 function createTx(conn: PoolClient): ProgressTx {
   return {
@@ -491,6 +517,87 @@ function createTx(conn: PoolClient): ProgressTx {
       );
     },
 
+    getResetState: (userId) => readResetState(conn, userId),
+
+    async archivedEventIds(userId, ids) {
+      if (ids.length === 0) return new Set<string>();
+      const r = await conn.query<{ id: string }>(
+        `SELECT id FROM sync_archived_event_ids($1::uuid, $2::uuid[]) AS t(id)`,
+        [userId, ids.map(uuid)],
+      );
+      return new Set(r.rows.map((row) => uuid(row.id)));
+    },
+
+    async archiveOrphans(rows: NewEventRow[]) {
+      if (rows.length === 0) return 0;
+      for (const r of rows) {
+        if ([...r.payloadJson].length > MAX_PAYLOAD_CHARS) {
+          throw new Error('payload acima do limite da coluna');
+        }
+      }
+      // O hash vai em hexadecimal e vira bytea[] aqui, no SQL (o `pg` nao serializa Buffer dentro de array).
+      const r = await conn.query<{ n: number }>(
+        `SELECT sync_archive_orphan_events(
+                  $1::uuid, $2::uuid[], $3::uuid[], $4::bigint[], $5::text[], $6::int[], $7::text[], $8::text[],
+                  $9::text[],
+                  ARRAY(SELECT decode(h.v, 'hex') FROM unnest($10::text[]) WITH ORDINALITY AS h(v, ord) ORDER BY h.ord),
+                  $11::timestamptz[], $12::timestamptz[], $13::text[], $14::date[], $15::boolean[], $16::uuid[]
+                ) AS n`,
+        [
+          rows[0]!.userId,
+          rows.map((x) => uuid(x.id)),
+          rows.map((x) => uuid(x.deviceId)),
+          rows.map((x) => x.clientSeq),
+          rows.map((x) => x.type),
+          rows.map((x) => x.schemaVersion),
+          rows.map((x) => x.contentVersion),
+          rows.map((x) => x.subjectKey),
+          rows.map((x) => x.payloadJson),
+          rows.map((x) => x.payloadHash),
+          rows.map((x) => x.clientTs),
+          rows.map((x) => x.effectiveTs),
+          rows.map((x) => x.clientTz),
+          rows.map((x) => x.localDate),
+          rows.map((x) => x.late),
+          rows.map((x) => (x.guestId === null ? null : uuid(x.guestId))),
+        ],
+      );
+      return Number(r.rows[0]?.n ?? 0);
+    },
+
+    async clearProjections(userId) {
+      await conn.query(`DELETE FROM daily_activity WHERE user_id = $1`, [userId]);
+      await conn.query(`DELETE FROM lesson_progress WHERE user_id = $1`, [userId]);
+      await conn.query(`DELETE FROM review_cards WHERE user_id = $1`, [userId]);
+    },
+
+    async replayEvents(userId): Promise<ReplayEvent[]> {
+      const r = await conn.query<EventDbRow & { subject_key: string; event_type: string }>(
+        `SELECT ${EVENT_COLUMNS}, subject_key, event_type FROM progress_events
+          WHERE user_id = $1 AND event_type IN ('lesson.completed', 'daily_goal.set', 'review.graded')
+          ORDER BY server_seq`,
+        [userId],
+      );
+      return r.rows.map((row) => ({
+        row: {
+          type: row.event_type,
+          subjectKey: row.subject_key,
+          localDate: row.local_date,
+          effectiveTs: row.effective_ts,
+          clientSeq: row.client_seq,
+          deviceId: row.device_id,
+        },
+        event: { payload: JSON.parse(row.payload) as unknown },
+      }));
+    },
+
+    async markRebuilt(userId) {
+      await conn.query(
+        `UPDATE user_progress_state SET rebuild_pending = false WHERE user_id = $1`,
+        [userId],
+      );
+    },
+
     async reviewDueCount(userId, now) {
       const r = await conn.query<{ n: number }>(
         `SELECT count(*) AS n FROM review_cards WHERE user_id = $1 AND due_at <= $2`,
@@ -530,6 +637,8 @@ export function createPostgresProgressStore(db: Database): ProgressStore {
           reviewDueCount: await tx.reviewDueCount(userId, now),
         };
       }),
+
+    resetState: (userId) => db.withConnection((conn) => readResetState(conn, userId)),
 
     dueCards: (userId, now, limit) =>
       db.withConnection(async (conn) => {

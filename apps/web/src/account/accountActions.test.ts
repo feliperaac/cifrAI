@@ -11,7 +11,9 @@ describe('restoreSession', () => {
   beforeEach(() => vi.useRealTimers());
 
   it('200: liga a conta e guarda o usuário', async () => {
-    const { rt } = setupRuntime({ me: () => Promise.resolve({ user: authUser() }) });
+    const { rt } = setupRuntime({
+      me: () => Promise.resolve({ user: authUser(), progressEpoch: 0 }),
+    });
     await restoreSession();
     expect(rt.session.getState()).toMatchObject({ mode: 'account', userId: USER_ID });
     expect(accountStore.getState()).toMatchObject({ phase: 'ready', user: { id: USER_ID } });

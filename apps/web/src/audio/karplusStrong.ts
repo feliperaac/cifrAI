@@ -124,7 +124,7 @@ export const DEFAULT_SYNTH: SynthParams = {
   seed: 1,
 };
 
-function mulberry32(seed: number): () => number {
+export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -136,12 +136,12 @@ function mulberry32(seed: number): () => number {
 }
 
 /** Atraso de fase (amostras) de y = (1-a)x[n] + a x[n-1] na frequência angular w. */
-function averagerDelay(a: number, w: number): number {
+export function averagerDelay(a: number, w: number): number {
   return Math.atan2(a * Math.sin(w), 1 - a + a * Math.cos(w)) / w;
 }
 
 /** Atraso de fase (amostras) de y = (1-p)x + p y[n-1] em w. */
-function onePoleDelay(p: number, w: number): number {
+export function onePoleDelay(p: number, w: number): number {
   return Math.atan2(p * Math.sin(w), 1 - p * Math.cos(w)) / w;
 }
 
@@ -172,7 +172,7 @@ function lowpass(x: Float32Array, hz: number, sampleRate: number): Float32Array<
 }
 
 /** Atraso de fase (amostras) do all-pass (C + z^-1)/(1 + C z^-1) em w. */
-function allpassDelay(c: number, w: number): number {
+export function allpassDelay(c: number, w: number): number {
   const re = c + Math.cos(w);
   const im = -Math.sin(w);
   const reD = 1 + c * Math.cos(w);
@@ -183,7 +183,7 @@ function allpassDelay(c: number, w: number): number {
   return unwrapped / w;
 }
 
-function solveFractionalDelay(target: number, w: number): number {
+export function solveFractionalDelay(target: number, w: number): number {
   let d = target;
   for (let i = 0; i < 6; i += 1) {
     const c = (1 - d) / (1 + d);

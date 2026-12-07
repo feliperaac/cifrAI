@@ -17,6 +17,7 @@ const GoogleCompletePage = lazy(() =>
 const ChordGalleryPage = import.meta.env.DEV
   ? lazy(() => import('../pages/dev/ChordGalleryPage'))
   : null;
+const AudioLabPage = import.meta.env.DEV ? lazy(() => import('../pages/dev/AudioLabPage')) : null;
 
 export function App() {
   return (
@@ -56,6 +57,16 @@ export function App() {
             element={
               <Suspense fallback={null}>
                 <ChordGalleryPage />
+              </Suspense>
+            }
+          />
+        )}
+        {AudioLabPage !== null && (
+          <Route
+            path="dev/audio"
+            element={
+              <Suspense fallback={null}>
+                <AudioLabPage />
               </Suspense>
             }
           />

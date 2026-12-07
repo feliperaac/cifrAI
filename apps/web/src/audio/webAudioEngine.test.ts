@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { LOW_END_LEVEL_MATCH } from './lowEndVariants';
 import { createMockContext } from './mockAudio';
 import { createWebAudioEngine } from './webAudioEngine';
 
@@ -53,5 +54,51 @@ describe('WebAudioEngine (AudioContext simulado)', () => {
     engine.playChord(EM);
     engine.playChord(EM);
     expect(started[0]?.buffer).toBe(started[6]?.buffer);
+  });
+
+  describe('variantes do grave (F3-08)', () => {
+    const E_BASS = 41.2;
+
+    it('padrão é o som atual: ganhos e buffers idênticos ao que já existia', () => {
+      const a = createMockContext();
+      createWebAudioEngine(a.asContext()).playNote(E_BASS, { lowEnd: true, velocity: 1 });
+      const b = createMockContext();
+      createWebAudioEngine(b.asContext(), { lowEndVariant: 'current' }).playNote(E_BASS, {
+        lowEnd: true,
+        velocity: 1,
+      });
+      expect(a.started[0]?.gain).toBeCloseTo(0.3, 6);
+      expect(b.started[0]?.gain).toBeCloseTo(0.3, 6);
+    });
+
+    it('variante no baixo: ganho de igualação de nível; nota aguda ou sem lowEnd não muda', () => {
+      const { asContext, started } = createMockContext();
+      const engine = createWebAudioEngine(asContext(), { lowEndVariant: 'phone' });
+      engine.playNote(E_BASS, { lowEnd: true, velocity: 1 });
+      engine.playNote(329.63, { lowEnd: true, velocity: 1 });
+      engine.playNote(E_BASS, { velocity: 1 });
+      expect(started[0]?.gain).toBeCloseTo(0.3 * LOW_END_LEVEL_MATCH.phone.bass, 6);
+      expect(started[1]?.gain).toBeCloseTo(0.3, 6);
+      expect(started[2]?.gain).toBeCloseTo(0.3, 6);
+    });
+
+    it('variante no violão: só as 3 cordas graves recebem a igualação (agudas intactas)', () => {
+      const { asContext, started } = createMockContext();
+      const engine = createWebAudioEngine(asContext(), {
+        lowEndVariant: 'natural',
+        random: () => 0.5,
+      });
+      engine.playChord(EM, { velocity: 1 });
+      const plain = createMockContext();
+      createWebAudioEngine(plain.asContext(), { random: () => 0.5 }).playChord(EM, {
+        velocity: 1,
+      });
+      // Só a 6ª (E2, idx 0) das notas deste acorde entra na faixa grave; B3 e E4 não mudam.
+      expect((started[0]?.gain ?? 0) / (plain.started[0]?.gain ?? 1)).toBeCloseTo(
+        LOW_END_LEVEL_MATCH.natural.guitar,
+        6,
+      );
+      for (const i of [4, 5]) expect(started[i]?.gain).toBeCloseTo(plain.started[i]?.gain ?? 0, 9);
+    });
   });
 });

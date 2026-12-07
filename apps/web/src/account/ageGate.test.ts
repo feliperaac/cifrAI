@@ -7,7 +7,7 @@ describe('ageBand', () => {
   it.each([
     ['', 'unknown'],
     ['2026-02-30', 'invalid'],
-    ['2026-12-07', 'invalid'],
+    ['2999-01-01', 'invalid'], // futura de verdade: o schema compara com o relógio real
     ['1899-12-31', 'invalid'],
     ['2013-12-07', 'under'], // 12 anos e 364 dias
     ['2013-12-06', 'minor'], // faz 13 hoje

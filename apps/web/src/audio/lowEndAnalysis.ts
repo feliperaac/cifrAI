@@ -288,3 +288,99 @@ export function envelopeStats(x: Float32Array, sampleRate: number): EnvelopeStat
   }
   return { attackS: bestAt / sampleRate, t20S };
 }
+
+/** Centroide espectral (Hz) da janela [`startS`, `startS + lengthS`], ponderado pela potência. */
+export function spectralCentroidHz(
+  x: Float32Array,
+  sampleRate: number,
+  startS = 0.15,
+  lengthS = 0.5,
+): number {
+  const s = spectrum(x, sampleRate, startS, lengthS);
+  let weighted = 0;
+  let total = 0;
+  for (let k = 1; k < s.magnitude.length; k += 1) {
+    const power = (s.magnitude[k] ?? 0) ** 2;
+    weighted += power * k * s.binHz;
+    total += power;
+  }
+  return total > 0 ? weighted / total : 0;
+}
+
+function partialPower(s: Spectrum, nominal: number, from: number, to: number): number {
+  let sum = 0;
+  for (let k = from; k <= to; k += 1) {
+    // Faixa de +-1,5% (ao menos 1,5 bin) em torno do parcial k: cobre inarmonicidade e batimentos.
+    const half = Math.max(nominal * k * 0.015, 1.5 * s.binHz);
+    const lo = Math.max(1, Math.floor((nominal * k - half) / s.binHz));
+    const hi = Math.min(s.magnitude.length - 1, Math.ceil((nominal * k + half) / s.binHz));
+    for (let b = lo; b <= hi; b += 1) sum += (s.magnitude[b] ?? 0) ** 2 / 2;
+  }
+  return sum;
+}
+
+/** Potência acima de `hz` em relação à fundamental, em dB (janela de 0,5 s a partir de `startS`). */
+export function highEnergyDb(
+  x: Float32Array,
+  sampleRate: number,
+  nominal: number,
+  hz = 1200,
+  startS = 0.15,
+): number {
+  const s = spectrum(x, sampleRate, startS, 0.5);
+  let high = 0;
+  for (let k = Math.floor(hz / s.binHz); k < s.magnitude.length; k += 1)
+    high += (s.magnitude[k] ?? 0) ** 2 / 2;
+  const fundamental = partialPower(s, nominal, 1, 1);
+  return 10 * Math.log10(Math.max(high, 1e-18) / Math.max(fundamental, 1e-18));
+}
+
+/** Potência dos parciais 7..16 em relação à fundamental, em dB (janela de 0,5 s). */
+export function upperPartialsDb(
+  x: Float32Array,
+  sampleRate: number,
+  nominal: number,
+  startS = 0.15,
+): number {
+  const s = spectrum(x, sampleRate, startS, 0.5);
+  const upper = partialPower(s, nominal, 7, 16);
+  const fundamental = partialPower(s, nominal, 1, 1);
+  return 10 * Math.log10(Math.max(upper, 1e-18) / Math.max(fundamental, 1e-18));
+}
+
+/**
+ * Quanto mais rápido os parciais 7..16 caem que a fundamental (dB): queda dos agudos entre 0,2 e
+ * 1,2 s menos a queda da fundamental no mesmo intervalo. Cordas reais: agudos morrem bem antes
+ * (valores positivos e altos); síntese metálica: ~0 (todos os parciais duram igual).
+ */
+export function upperDecayExcessDb(x: Float32Array, sampleRate: number, nominal: number): number {
+  const at = (startS: number) => {
+    const s = spectrum(x, sampleRate, startS, 0.4);
+    return {
+      upper: 10 * Math.log10(Math.max(partialPower(s, nominal, 7, 16), 1e-18)),
+      fundamental: 10 * Math.log10(Math.max(partialPower(s, nominal, 1, 1), 1e-18)),
+    };
+  };
+  const early = at(0.2);
+  const late = at(1.2);
+  return early.upper - late.upper - (early.fundamental - late.fundamental);
+}
+
+export interface MetalMetrics {
+  centroidHz: number;
+  /** Potência > 1,2 kHz re fundamental (dB): menor = mais escuro/redondo. */
+  highDb: number;
+  /** Potência dos parciais 7..16 re fundamental (dB). */
+  upperDb: number;
+  /** Queda extra dos agudos (dB em 1 s) além da queda da fundamental: maior = mais natural. */
+  decayExcessDb: number;
+}
+
+export function metalMetrics(x: Float32Array, sampleRate: number, nominal: number): MetalMetrics {
+  return {
+    centroidHz: spectralCentroidHz(x, sampleRate),
+    highDb: highEnergyDb(x, sampleRate, nominal),
+    upperDb: upperPartialsDb(x, sampleRate, nominal),
+    decayExcessDb: upperDecayExcessDb(x, sampleRate, nominal),
+  };
+}

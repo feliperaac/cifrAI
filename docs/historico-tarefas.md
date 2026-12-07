@@ -47,3 +47,4 @@
 
 - [x] F1-26.2 `postgres-db` Funções `SECURITY DEFINER` (revogar sessões, desativar, limpar/desfazer progresso, agendar/cancelar/executar exclusão, purgar logs), `search_path` fixo. Aceite: ação e auditoria na mesma transação; UPDATE na auditoria falha até como `cifrai_mig` (VL-0061)
 - [x] F1-26.3 `backend-api` Extrair `rebuildUserProjections` do sync; `PROGRESS_RESET` e `progressEpoch` (altera o ADR-0002). Aceite: propriedade "limpar e desfazer devolve o estado idêntico" (VL-0062)
+- [x] F1-26.4 `backend-api` Gravar `user_auth_events` e `sync_batches`; `ACCOUNT_DISABLED` e `ACCOUNT_PENDING_DELETION` no login, `me` e guard. Aceite: evento em cada caso sem PII, falha do registro não derruba o login (fail-open), 403 em login/me/guard sem revelar com senha errada, `sync_batches` sem payload (VL-0066)

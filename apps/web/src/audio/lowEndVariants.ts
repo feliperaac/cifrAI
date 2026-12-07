@@ -9,6 +9,8 @@ import {
   synthesizePluck,
 } from './karplusStrong';
 import { biquad } from './lowEndAnalysis';
+import { renderBass, type BassProfile } from './lowEndBass';
+import { peakOf, shapeDynamics } from './lowEndDynamics';
 import { enhanceLowEnd, LOW_END_VOICE } from './lowEnd';
 
 /**
@@ -23,14 +25,34 @@ import { enhanceLowEnd, LOW_END_VOICE } from './lowEnd';
  *   (sem distorção), para dar presença em fones e caixas pequenas.
  * - `phone`: como `presence`, com harmônicos mais fortes e a fundamental reduzida (o alto-falante
  *   do celular não a reproduz: o ouvido reconstrói o tom grave a partir dos harmônicos).
+ *
+ * Rodada 2 (só baixo, síntese modal em `lowEndBass.ts`; no violão cada uma cai na irmã da rodada 1):
+ * - `bassRound`: dedo macio, fundamental forte, agudos curtos (sem metal).
+ * - `bassWarm`: como `bassRound` com mais médios (150..500 Hz).
+ * - `bassPhone`: como `bassWarm` com a faixa de 200..400 Hz mais forte; fundamental ainda dominante.
  */
-export type LowEndVariantId = 'current' | 'natural' | 'presence' | 'phone';
+export type LowEndVariantId =
+  'current' | 'natural' | 'presence' | 'phone' | 'bassRound' | 'bassWarm' | 'bassPhone';
+
+/** Variantes da rodada 1 (KS) e da rodada 2 (modal, só para o baixo; no violão caem na irmã). */
+export type Round1Id = 'natural' | 'presence' | 'phone';
+export type Round2Id = 'bassRound' | 'bassWarm' | 'bassPhone';
+export const ROUND1_IDS: readonly Round1Id[] = ['natural', 'presence', 'phone'];
+export const ROUND2_IDS: readonly Round2Id[] = ['bassRound', 'bassWarm', 'bassPhone'];
+const ROUND2_SIBLING: Record<Round2Id, Round1Id> = {
+  bassRound: 'natural',
+  bassWarm: 'presence',
+  bassPhone: 'phone',
+};
 
 export const LOW_END_VARIANT_IDS: readonly LowEndVariantId[] = [
   'current',
   'natural',
   'presence',
   'phone',
+  'bassRound',
+  'bassWarm',
+  'bassPhone',
 ];
 
 export const LOW_END_VARIANT_LABELS: Record<LowEndVariantId, string> = {
@@ -38,7 +60,17 @@ export const LOW_END_VARIANT_LABELS: Record<LowEndVariantId, string> = {
   natural: 'Natural (corpo da caixa)',
   presence: 'Presença (harmônicos 2 a 4)',
   phone: 'Celular (fundamental reduzida)',
+  bassRound: 'Redondo (dedo macio, agudos curtos)',
+  bassWarm: 'Quente (mais médios, agudos curtos)',
+  bassPhone: 'Celular suave (médios fortes, fundamental presente)',
 };
+
+/** Rótulo curto com a rodada, para a tela /dev/audio. */
+export function lowEndLabelWithRound(id: LowEndVariantId): string {
+  if (id === 'current') return LOW_END_VARIANT_LABELS[id];
+  const round = (ROUND2_IDS as readonly string[]).includes(id) ? 'Rodada 2' : 'Rodada 1';
+  return `${round}: ${LOW_END_VARIANT_LABELS[id]}`;
+}
 
 export type LowEndInstrument = 'bass' | 'guitar';
 
@@ -131,7 +163,7 @@ const NATURAL: Profile = {
   harmonics: null,
 };
 
-const PROFILES: Record<Exclude<LowEndVariantId, 'current'>, Profile> = {
+const PROFILES: Record<Round1Id, Profile> = {
   natural: NATURAL,
   presence: {
     ...NATURAL,
@@ -159,6 +191,72 @@ const PROFILES: Record<Exclude<LowEndVariantId, 'current'>, Profile> = {
   },
 };
 
+const BASS_PROFILES: Record<Round2Id, BassProfile> = {
+  bassRound: {
+    pluckPosition: 0.2,
+    combFloor: 0.35,
+    slope: 0.9,
+    fingerHz: 1500,
+    fundamentalGain: 1,
+    maxPartialDb: -1,
+    shape: [
+      { hz: 95, octaves: 0.45, db: 2 },
+      { hz: 220, octaves: 0.8, db: 4 },
+    ],
+    t60Ref: 4.4,
+    t60Exponent: 0.45,
+    t60At1k: 0.25,
+    decaySlope: 2.5,
+    stretchCents: 2,
+    beatAmount: 0.3,
+    beatCents: 2.5,
+    fingerTick: 0.03,
+    limitRatio: 1.2,
+    sustainExponent: 0.3,
+  },
+  bassWarm: {
+    pluckPosition: 0.2,
+    combFloor: 0.35,
+    slope: 0.9,
+    fingerHz: 1600,
+    fundamentalGain: 1,
+    maxPartialDb: -1,
+    shape: [
+      { hz: 110, octaves: 0.5, db: 2 },
+      { hz: 280, octaves: 0.8, db: 4 },
+    ],
+    t60Ref: 4.4,
+    t60Exponent: 0.45,
+    t60At1k: 0.3,
+    decaySlope: 2.5,
+    stretchCents: 2,
+    beatAmount: 0.3,
+    beatCents: 2.5,
+    fingerTick: 0.03,
+    limitRatio: 1.15,
+    sustainExponent: 0.35,
+  },
+  bassPhone: {
+    pluckPosition: 0.2,
+    combFloor: 0.35,
+    slope: 0.8,
+    fingerHz: 1800,
+    fundamentalGain: 0.75,
+    maxPartialDb: -2,
+    shape: [{ hz: 260, octaves: 0.8, db: 7 }],
+    t60Ref: 4.4,
+    t60Exponent: 0.45,
+    t60At1k: 0.25,
+    decaySlope: 2.5,
+    stretchCents: 2,
+    beatAmount: 0.3,
+    beatCents: 2.5,
+    fingerTick: 0.03,
+    limitRatio: 1.1,
+    sustainExponent: 0.4,
+  },
+};
+
 const PEAK = 0.85;
 
 /**
@@ -174,6 +272,9 @@ export const LOW_END_LEVEL_MATCH: Record<
   natural: { bass: 2.2, guitar: 0.43 },
   presence: { bass: 2.5, guitar: 0.52 },
   phone: { bass: 1.8, guitar: 0.4 },
+  bassRound: { bass: 2.2, guitar: 0.43 },
+  bassWarm: { bass: 2.2, guitar: 0.52 },
+  bassPhone: { bass: 2.5, guitar: 0.4 },
 };
 
 /** Algumas notas do baixo/violão para a variante (< 200 Hz) usam a síntese nova; o resto, não. */
@@ -198,12 +299,6 @@ function renderCurrent(req: LowEndRequest): Float32Array<ArrayBuffer> {
     ...DEFAULT_SYNTH,
     seed: index + 1,
   });
-}
-
-function peakOf(x: Float32Array): number {
-  let peak = 0;
-  for (const v of x) peak = Math.max(peak, Math.abs(v));
-  return peak;
 }
 
 /**
@@ -249,72 +344,6 @@ function excitation(
   mean /= length;
   for (let i = 0; i < length; i += 1) line[i] = (line[i] ?? 0) - mean;
   return line;
-}
-
-/**
- * Limitador com antecipação (offline) de ganho lento: reduz o pico do ataque a no máximo
- * `ratio` vezes o pico sustentado (0,12..0,5 s) sem distorcer, porque o ganho muda mais devagar
- * que um ciclo da fundamental. Sem isso o ataque dita a normalização e a nota fica baixa.
- */
-function shapeDynamics(
-  x: Float32Array<ArrayBuffer>,
-  sampleRate: number,
-  frequency: number,
-  ratio: number,
-  sustainExponent: number,
-): void {
-  const from = Math.floor(0.12 * sampleRate);
-  const to = Math.min(x.length, Math.floor(0.5 * sampleRate));
-  let sustained = 0;
-  for (let i = from; i < to; i += 1) sustained = Math.max(sustained, Math.abs(x[i] ?? 0));
-  if (sustained === 0) return;
-  const threshold = sustained * ratio;
-  const hop = Math.max(1, Math.floor(0.001 * sampleRate));
-  const blocks = Math.ceil(x.length / hop);
-  const radius = Math.max(4, Math.ceil(2 / frequency / (hop / sampleRate)));
-  const blockPeak = new Float32Array(blocks);
-  for (let i = 0; i < x.length; i += 1) {
-    const b = Math.floor(i / hop);
-    blockPeak[b] = Math.max(blockPeak[b] ?? 0, Math.abs(x[i] ?? 0));
-  }
-  const gain = new Float32Array(blocks);
-  const holdPeak = new Float32Array(blocks);
-  for (let b = 0; b < blocks; b += 1) {
-    let hold = 0;
-    for (let k = Math.max(0, b - radius); k <= Math.min(blocks - 1, b + radius); k += 1)
-      hold = Math.max(hold, blockPeak[k] ?? 0);
-    holdPeak[b] = hold;
-    gain[b] = hold > threshold ? threshold / hold : 1;
-  }
-  let smoothed: Float32Array = gain;
-  for (let pass = 0; pass < 2; pass += 1) {
-    const next = new Float32Array(blocks);
-    for (let b = 0; b < blocks; b += 1) {
-      let sum = 0;
-      let count = 0;
-      for (let k = Math.max(0, b - radius); k <= Math.min(blocks - 1, b + radius); k += 1) {
-        sum += smoothed[k] ?? 1;
-        count += 1;
-      }
-      next[b] = sum / count;
-    }
-    smoothed = next;
-  }
-  for (let b = 0; b < blocks; b += 1) {
-    // Sustain: a cauda sobe até +14 dB (compressão lenta, ~1:1,5), sem passar do teto.
-    const level = Math.max(holdPeak[b] ?? 0, sustained * 1e-3);
-    const lift = Math.min(5, Math.max(1, (sustained / level) ** sustainExponent));
-    const limited = level * (smoothed[b] ?? 1) * lift;
-    smoothed[b] =
-      limited > threshold ? ((smoothed[b] ?? 1) * threshold) / limited : (smoothed[b] ?? 1) * lift;
-  }
-  for (let i = 0; i < x.length; i += 1) {
-    const pos = i / hop - 0.5;
-    const b0 = Math.min(blocks - 1, Math.max(0, Math.floor(pos)));
-    const b1 = Math.min(blocks - 1, b0 + 1);
-    const f = Math.min(1, Math.max(0, pos - b0));
-    x[i] = (x[i] ?? 0) * ((smoothed[b0] ?? 1) * (1 - f) + (smoothed[b1] ?? 1) * f);
-  }
 }
 
 /**
@@ -490,10 +519,7 @@ function synthesizeHarmonics(
   return out;
 }
 
-function renderNatural(
-  variant: Exclude<LowEndVariantId, 'current'>,
-  req: LowEndRequest,
-): Float32Array<ArrayBuffer> {
+function renderNatural(variant: Round1Id, req: LowEndRequest): Float32Array<ArrayBuffer> {
   const profile = PROFILES[variant];
   const { frequency, sampleRate } = req;
   const velocity = Math.min(1, Math.max(0, req.velocity ?? 0.85));
@@ -573,5 +599,10 @@ export function renderLowEnd(
   if (!(req.frequency > 0) || !(req.sampleRate > 0))
     throw new RangeError('frequência/taxa inválida');
   if (variant === 'current') return renderCurrent(req);
+  if (variant === 'bassRound' || variant === 'bassWarm' || variant === 'bassPhone') {
+    if (req.instrument === 'bass')
+      return renderBass(BASS_PROFILES[variant], req.frequency, req.sampleRate, req.velocity);
+    return renderNatural(ROUND2_SIBLING[variant], req);
+  }
   return renderNatural(variant, req);
 }

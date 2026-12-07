@@ -1,6 +1,6 @@
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MicError,
   TunerTracker,
@@ -8,7 +8,8 @@ import {
   type PitchSourceHandlers,
 } from '../audio/tuner';
 import type { ReferenceToneControls } from '../audio/tuner/useReferenceTone';
-import { t } from '../i18n';
+import { A4_STORAGE_KEY } from '../audio/tuner/referencePitch';
+import { t, tp } from '../i18n';
 import { TunerScreen } from './TunerScreen';
 import type { TunerEngine } from './useTuner';
 
@@ -98,6 +99,31 @@ describe('TunerScreen', () => {
     expect(screen.getByText('Mi')).toBeInTheDocument();
     expect(screen.getByText('Corda 6: Mi grave')).toBeInTheDocument();
     expect(screen.getByText(/82,4 Hz/)).toBeInTheDocument();
+  });
+
+  it('logo após a palhetada, sem nota na tela, mostra "ouvindo" e depois a leitura estável', async () => {
+    const user = userEvent.setup();
+    const { sources } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    const read = (hz: number | null, rms: number) =>
+      act(() => {
+        sources[0]!.handlers!.onReading(hz === null ? null : { frequency: hz, clarity: 0.97 }, 1, {
+          candidate: null,
+          rms,
+        });
+      });
+    read(null, 0.004);
+    // Ataque: 1º quadro como f0/3 (aceito pelo detector) não pode virar leitura.
+    read(109.8, 0.21);
+    expect(screen.getByText(t('tuner.settling'))).toBeInTheDocument();
+    expect(screen.queryByText(t('tuner.rest'))).not.toBeInTheDocument();
+    for (let i = 0; i < 4; i += 1) read(329.63 * 2 ** (8 / 1200), 0.2);
+    expect(screen.queryByText('Corda 5: Lá')).not.toBeInTheDocument();
+    for (let i = 0; i < 3; i += 1) read(329.63 * 2 ** (3 / 1200), 0.1);
+    expect(screen.queryByText(t('tuner.settling'))).not.toBeInTheDocument();
+    expect(screen.getByText(t('tuner.inTune'))).toBeInTheDocument();
+    expect(screen.getByText(/Corda 1/)).toBeInTheDocument();
   });
 
   it('indica afinação baixa e alta com texto', async () => {
@@ -429,5 +455,138 @@ describe('TunerScreen', () => {
       await vi.waitFor(() => expect(sources).toHaveLength(2));
       expect(sources[0]!.stop).toHaveBeenCalled();
     });
+  });
+});
+
+describe('TunerScreen: referência A4 e modo diagnóstico (F3-07)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  const openAdvanced = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByText(t('tuner.advanced.title')));
+  };
+
+  it('A4 padrão 440 (430 a 450), troca recalcula os alvos e fica salva só no aparelho', async () => {
+    const user = userEvent.setup();
+    const { sources, trackers } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    await openAdvanced(user);
+    const select = screen.getByLabelText(t('tuner.a4.label'));
+    expect(select).toHaveValue('440');
+    expect(within(select).getAllByRole('option')).toHaveLength(21);
+    expect(
+      within(select).getByRole('option', { name: tp('tuner.a4.option', { hz: 430 }) }),
+    ).toBeInTheDocument();
+    expect(
+      within(select).getByRole('option', { name: tp('tuner.a4.option', { hz: 450 }) }),
+    ).toBeInTheDocument();
+
+    // Mi grave a 432: 440 diz 31,8 cents baixo; com A4 = 432 está afinado.
+    const e2At432 = 82.4069 * (432 / 440);
+    feed(sources[0]!, e2At432);
+    expect(screen.queryByText(t('tuner.inTune'))).not.toBeInTheDocument();
+    const spy = vi.spyOn(trackers[0]!, 'setReferencePitch');
+    await user.selectOptions(select, '432');
+    expect(spy).toHaveBeenCalledWith(432);
+    feed(sources[0]!, e2At432, 1);
+    expect(screen.getByText(t('tuner.inTune'))).toBeInTheDocument();
+    expect(localStorage.getItem(A4_STORAGE_KEY)).toBe('432');
+    await user.click(screen.getByRole('button', { name: t('tuner.a4.reset') }));
+    expect(select).toHaveValue('440');
+    expect(localStorage.getItem(A4_STORAGE_KEY)).toBe('440');
+  });
+
+  it('carrega o A4 salvo ao abrir a tela e ignora valor fora de 430..450', async () => {
+    localStorage.setItem(A4_STORAGE_KEY, '442');
+    const user = userEvent.setup();
+    const first = setup();
+    await openAdvanced(user);
+    expect(screen.getByLabelText(t('tuner.a4.label'))).toHaveValue('442');
+    first.unmount();
+
+    localStorage.setItem(A4_STORAGE_KEY, '900');
+    setup();
+    await user.click(screen.getByText(t('tuner.advanced.title')));
+    expect(screen.getByLabelText(t('tuner.a4.label'))).toHaveValue('440');
+  });
+
+  it('diagnóstico começa desligado e não aparece nada até ligar', async () => {
+    const user = userEvent.setup();
+    setup();
+    await openAdvanced(user);
+    const toggle = screen.getByRole('switch', { name: t('tuner.diag.label') });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('button', { name: t('tuner.diag.copy') })).not.toBeInTheDocument();
+  });
+
+  it('mostra bruta, clareza e volume e copia as últimas leituras como texto', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const { sources } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    await openAdvanced(user);
+    await user.click(screen.getByRole('switch', { name: t('tuner.diag.label') }));
+    expect(screen.getByText(t('tuner.diag.empty'))).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: t('tuner.diag.copy') })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+
+    act(() => {
+      const h = sources[0]!.handlers!;
+      h.onReading({ frequency: 82.41, clarity: 0.97 }, 2.1, {
+        candidate: { frequency: 82.41, clarity: 0.97 },
+        rms: 0.0312,
+      });
+      h.onReading(null, 1.9, { candidate: { frequency: 164.81, clarity: 0.62 }, rms: 0.0041 });
+    });
+    expect(screen.getByTestId('tuner-diag-live')).toHaveTextContent(
+      'Bruta 164,81 Hz · clareza 0,62 · volume 0,0041',
+    );
+
+    await user.click(screen.getByRole('button', { name: t('tuner.diag.copy') }));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const text = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(text).toContain('CifrAI afinador: diagnostico v2');
+    expect(text).toContain('t_s;bruta_hz;aceita_hz;clareza;rms;calc_ms;nota;corda;cents;afinada');
+    expect(text).toContain('leituras: 2');
+    expect(text).toMatch(/\n\d+\.\d\d;82\.41;82\.41;0\.970;0\.0312;2\.1;/);
+    expect(text).toMatch(/;164\.81;;0\.620;0\.0041;1\.9;/);
+    expect(text).toContain('A4: 440 Hz');
+    expect(await screen.findByText(tp('tuner.diag.copied', { n: 2 }))).toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('se a área de transferência falhar, mostra o texto para copiar à mão', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: { writeText: vi.fn(() => Promise.reject(new Error('negado'))) },
+    });
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
+    const { sources } = setup();
+    await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+    await screen.findByText(t('tuner.rest'));
+    await openAdvanced(user);
+    await user.click(screen.getByRole('switch', { name: t('tuner.diag.label') }));
+    act(() => {
+      sources[0]!.handlers!.onReading({ frequency: 329.63, clarity: 0.99 }, 1, {
+        candidate: { frequency: 329.63, clarity: 0.99 },
+        rms: 0.02,
+      });
+    });
+    await user.click(screen.getByRole('button', { name: t('tuner.diag.copy') }));
+    expect(await screen.findByText(t('tuner.diag.copyFailed'))).toBeInTheDocument();
+    expect(
+      (screen.getByLabelText(t('tuner.diag.textLabel')) as HTMLTextAreaElement).value,
+    ).toContain('329.63');
   });
 });

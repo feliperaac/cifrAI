@@ -49,9 +49,18 @@ describe('createMicPitchSource', () => {
     expect(ctx.resume).toHaveBeenCalled();
     expect(ctx.audioWorklet.addModule).toHaveBeenCalledWith('/w.js');
     port.onmessage?.({
-      data: { type: 'pitch', reading: { frequency: 110, clarity: 0.9 }, computeMs: 1 },
+      data: {
+        type: 'pitch',
+        reading: { frequency: 110, clarity: 0.9 },
+        candidate: { frequency: 110, clarity: 0.9 },
+        rms: 0.02,
+        computeMs: 1,
+      },
     });
-    expect(onReading).toHaveBeenCalledWith({ frequency: 110, clarity: 0.9 }, 1);
+    expect(onReading).toHaveBeenCalledWith({ frequency: 110, clarity: 0.9 }, 1, {
+      candidate: { frequency: 110, clarity: 0.9 },
+      rms: 0.02,
+    });
     expect(source.running).toBe(true);
     await source.stop();
     expect(track.stopped).toBe(true);

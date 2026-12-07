@@ -1,6 +1,9 @@
 /** Utilitários puros do afinador: nota, cents, corda alvo, estabilização. */
 
-export const A4_HZ = 440;
+import { AttackGate, type AttackGateOptions } from './attackGate';
+import { A4_HZ, clampA4 } from './referencePitch';
+
+export { A4_HZ, A4_MAX_HZ, A4_MIN_HZ, clampA4 } from './referencePitch';
 export const DEFAULT_TOLERANCE_CENTS = 5;
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
@@ -164,6 +167,26 @@ export interface TrackerOptions {
   outlierCents?: number;
   /** Leituras úteis mínimas antes de mostrar algo. */
   minReadings?: number;
+  /** Leituras coerentes seguidas para aceitar uma nota nova (troca de corda). */
+  switchAfter?: number;
+  /**
+   * Leituras coerentes seguidas para aceitar um salto de ~oitava/12ª (ambíguo: erro típico do
+   * detector). Mais exigente que `switchAfter`; enquanto isso a última nota fica na tela.
+   */
+  octaveCommit?: number;
+  /** Frequência de referência do lá central (430..450 Hz). */
+  a4Hz?: number;
+  /** Tratamento do ataque da palhetada (só age quando `push` recebe o RMS). */
+  attack?: AttackGateOptions;
+}
+
+/**
+ * Salto de ~1 oitava (1200), 12ª (1902, 3º harmônico) ou 2 oitavas: o detector trocou de
+ * harmônico, quase nunca é outra corda de verdade (cordas soltas não distam 1 oitava).
+ */
+export function isHarmonicJump(cents: number, window = 100): boolean {
+  const abs = Math.abs(cents);
+  return [1200, 1902, 2400].some((shift) => Math.abs(abs - shift) <= window);
 }
 
 /**
@@ -172,8 +195,11 @@ export interface TrackerOptions {
  * `releaseAfter` leituras nulas, para o ponteiro não piscar entre batidas da corda.
  */
 export class TunerTracker {
-  private readonly opts: Required<TrackerOptions>;
+  private readonly opts: Required<Omit<TrackerOptions, 'attack'>>;
+  private readonly gate: AttackGate;
   private history: number[] = [];
+  /** Leituras seguidas longe da mediana (candidatas a nota nova), em log2(Hz). */
+  private pending: number[] = [];
   private misses = 0;
   private wasInTune = false;
   private last: TunerState | null = null;
@@ -188,8 +214,22 @@ export class TunerTracker {
       releaseAfter: 6,
       outlierCents: 60,
       minReadings: 3,
+      switchAfter: 3,
+      octaveCommit: 6,
+      a4Hz: A4_HZ,
       ...options,
     };
+    this.opts.a4Hz = clampA4(this.opts.a4Hz);
+    this.gate = new AttackGate(options.attack);
+  }
+
+  /** Troca a referência A4 sem perder o histórico; a próxima leitura já usa os novos alvos. */
+  setReferencePitch(a4Hz: number): void {
+    this.opts.a4Hz = clampA4(a4Hz);
+    this.wasInTune = false;
+    if (this.history.length >= this.opts.minReadings) {
+      this.last = this.evaluate(2 ** median(this.history));
+    }
   }
 
   setTarget(target: 'auto' | number): void {
@@ -207,32 +247,37 @@ export class TunerTracker {
 
   reset(): void {
     this.history = [];
+    this.pending = [];
     this.misses = 0;
     this.wasInTune = false;
     this.last = null;
   }
 
-  /** `frequency` = leitura do detector, ou `null` para silêncio/ruído. */
-  push(frequency: number | null): TunerState | null {
+  /** Dentro do trecho ignorado após uma palhetada (a UI pode mostrar "ouvindo" se não há nota). */
+  get settling(): boolean {
+    return this.gate.settling;
+  }
+
+  /**
+   * `frequency` = leitura do detector, ou `null` para silêncio/ruído. `rms` (volume da janela)
+   * liga o tratamento do ataque: leituras logo após uma subida brusca de volume são ignoradas e
+   * a última nota continua na tela (ou nada, se ainda não havia nota).
+   */
+  push(frequency: number | null, rms?: number): TunerState | null {
+    const settling = rms !== undefined && this.gate.push(rms);
     if (frequency === null) {
       this.misses += 1;
       if (this.misses >= this.opts.releaseAfter) this.reset();
       return this.last;
     }
     this.misses = 0;
+    if (settling) return this.last;
     const logHz = Math.log2(frequency);
     if (this.history.length >= this.opts.minReadings) {
       const med = median(this.history);
-      if (Math.abs(1200 * (logHz - med)) > this.opts.outlierCents) {
-        // Nota nova (troca de corda): só aceita depois de 2 leituras coerentes entre si.
-        const prev = this.history[this.history.length - 1] ?? med;
-        if (Math.abs(1200 * (logHz - prev)) > this.opts.outlierCents) {
-          this.history = [logHz];
-          this.last = null;
-          return null;
-        }
-        return this.last;
-      }
+      if (Math.abs(1200 * (logHz - med)) > this.opts.outlierCents)
+        return this.handleFarReading(logHz, med);
+      this.pending = [];
     }
     this.history.push(logHz);
     if (this.history.length > this.opts.window) this.history.shift();
@@ -243,10 +288,32 @@ export class TunerTracker {
     return this.last;
   }
 
+  /**
+   * Leitura longe da mediana. Não zera o histórico nem apaga a tela: guarda como candidata e só
+   * troca de nota depois de `switchAfter` leituras coerentes entre si (`octaveCommit` se o salto
+   * for de oitava/12ª). Até lá a última nota continua exibida: uma leitura alternando entre
+   * oitavas não faz mais a tela piscar, e uma troca real de corda demora ~0,13 s a mais.
+   */
+  private handleFarReading(logHz: number, med: number): TunerState | null {
+    const coherent =
+      this.pending.length > 0 &&
+      Math.abs(1200 * (logHz - median(this.pending))) <= this.opts.outlierCents;
+    this.pending = coherent ? [...this.pending, logHz] : [logHz];
+    const jump = 1200 * (median(this.pending) - med);
+    const needed = isHarmonicJump(jump) ? this.opts.octaveCommit : this.opts.switchAfter;
+    if (this.pending.length < needed) return this.last;
+    this.history = this.pending.slice(-this.opts.window);
+    this.pending = [];
+    this.wasInTune = false;
+    this.last = this.evaluate(2 ** median(this.history));
+    return this.last;
+  }
+
   private evaluate(frequency: number): TunerState {
     const { target } = this.opts;
     const strings = INSTRUMENTS[this.opts.instrument].strings;
-    const multiplier = fretMultiplier(this.opts.fret);
+    const a4 = this.opts.a4Hz;
+    const multiplier = fretMultiplier(this.opts.fret) * (a4 / A4_HZ);
     let string: GuitarString | null;
     let cents: number;
     let octaveFolded = false;
@@ -254,12 +321,12 @@ export class TunerTracker {
       string = nearestString(frequency, 300, strings, multiplier);
       cents = string
         ? centsBetween(frequency, string.frequency * multiplier)
-        : nearestNote(frequency).cents;
+        : nearestNote(frequency, a4).cents;
     } else {
       string = strings.find((s) => s.number === target) ?? null;
       const raw = string
         ? centsBetween(frequency, string.frequency * multiplier)
-        : nearestNote(frequency).cents;
+        : nearestNote(frequency, a4).cents;
       const folded = foldOctave(raw);
       cents = folded.cents;
       octaveFolded = folded.folded;
@@ -269,7 +336,7 @@ export class TunerTracker {
     this.wasInTune = inTune;
     return {
       frequency,
-      note: nearestNote(frequency).note,
+      note: nearestNote(frequency, a4).note,
       targetString: string,
       cents,
       inTune,

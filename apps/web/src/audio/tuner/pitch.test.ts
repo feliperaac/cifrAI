@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { STRING_VOICES, synthesizePluck } from '../karplusStrong';
-import { detectPitch, requiredWindow } from './pitch';
+import { analyzePitch, detectPitch, requiredWindow } from './pitch';
 import { WindowAnalyzer } from './windowAnalyzer';
 import { centsBetween, STANDARD_STRINGS } from './tuning';
 
@@ -186,5 +186,80 @@ describe('orçamento de CPU', () => {
     if (process.env['SHOW_CENTS'])
       console.log(`mediana ${median.toFixed(2)} ms, max ${times[19]?.toFixed(2)} ms`);
     expect(median).toBeLessThan(6);
+  });
+});
+
+describe('F3-07: fundamental fraca, refinamento e diagnóstico', () => {
+  /** Tom com parciais explícitos (1 = fundamental), fases aleatórias e decaimento por parcial. */
+  const partialsTone = (
+    f: number,
+    sr: number,
+    amps: readonly number[],
+    noise = 0.003,
+    seed = 77,
+  ): Float32Array => {
+    const r = rng(seed);
+    const x = new Float32Array(FRAME);
+    const offset = r() * 2; // posição no decaimento (s); parciais agudos morrem antes
+    amps.forEach((a, k) => {
+      const ph = r() * 6.28;
+      for (let i = 0; i < FRAME; i += 1) {
+        const decay = Math.exp((-(k + 1) * 0.4 * (i / sr + offset)) / 1.5);
+        x[i] = (x[i] ?? 0) + 0.08 * a * decay * Math.sin(2 * Math.PI * f * (k + 1) * (i / sr) + ph);
+      }
+    });
+    return withNoise(x, noise, seed + 5);
+  };
+
+  for (const s of [STANDARD_STRINGS[0], STANDARD_STRINGS[5]]) {
+    if (!s) continue;
+    it(`${s.note}: fundamental 30 dB abaixo do 2º parcial e 3º fraco: sem erro de oitava`, () => {
+      for (let seed = 1; seed <= 10; seed += 1) {
+        const f = s.frequency * 2 ** (((seed * 13) % 61) / 1200 - 0.025);
+        const sig = partialsTone(f, 48000, [0.03, 1, 0.1, 0.4, 0.25], 0.003, seed);
+        const r = detectPitch(sig, 48000);
+        expect(r, `${s.note} seed ${seed}`).not.toBeNull();
+        expect(Math.abs(centsBetween(r?.frequency ?? 1, f)), `${s.note} seed ${seed}`).toBeLessThan(
+          2,
+        );
+      }
+    });
+  }
+
+  it('tom cujo período é mesmo T não é rebaixado (sem falso positivo de subharmônico)', () => {
+    // 165 Hz com harmônicos pares e ímpares fortes: não pode virar 82,5 Hz.
+    const sig = partialsTone(164.81, 48000, [1, 0.8, 0.6, 0.4]);
+    const r = detectPitch(sig, 48000);
+    expect(Math.abs(centsBetween(r?.frequency ?? 1, 164.81))).toBeLessThan(2);
+    for (const s of STANDARD_STRINGS) {
+      const x = partialsTone(s.frequency, 44100, [1, 0.5, 0.3]);
+      const d = detectPitch(x, 44100);
+      expect(Math.abs(centsBetween(d?.frequency ?? 1, s.frequency)), s.note).toBeLessThan(1.5);
+    }
+  });
+
+  it('refinamento em lags longos: E4 com ruído tem erro < 1 cent (antes 2 a 6 cents)', () => {
+    let worstNew = 0;
+    let worstOld = 0;
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const f = 329.63 * 2 ** (((seed * 7) % 41) / 1200 - 0.017);
+      const x = withNoise(tone(f, 48000, [1, 0.5, 0.3], FRAME, 0.05), 0.006, seed);
+      const a = detectPitch(x, 48000);
+      const b = detectPitch(x, 48000, { refine: false });
+      worstNew = Math.max(worstNew, Math.abs(centsBetween(a?.frequency ?? 1, f)));
+      worstOld = Math.max(worstOld, Math.abs(centsBetween(b?.frequency ?? 1, f)));
+    }
+    expect(worstNew).toBeLessThan(1);
+    expect(worstOld).toBeGreaterThan(worstNew);
+  });
+
+  it('analyzePitch devolve candidato e RMS mesmo quando a leitura é rejeitada', () => {
+    const noisy = withNoise(tone(110, 48000, [1], FRAME, 0.02), 0.03, 4);
+    const d = analyzePitch(noisy, 48000, { minClarity: 0.99 });
+    expect(d.reading).toBeNull();
+    expect(d.candidate).not.toBeNull();
+    expect(d.rms).toBeGreaterThan(0.01);
+    const silent = analyzePitch(new Float32Array(FRAME), 48000);
+    expect(silent).toEqual({ reading: null, candidate: null, rms: 0 });
   });
 });

@@ -1543,6 +1543,70 @@ body {
   padding: var(--space-3);
 }
 
+/* Afinador: area avancada (A4 e modo diagnostico), recolhida por padrao. */
+.tuner-advanced {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+}
+
+.tuner-advanced__summary {
+  display: flex;
+  min-height: var(--space-tap);
+  cursor: pointer;
+  align-items: center;
+  padding: 0 var(--space-3);
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+.tuner-advanced__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.tuner-advanced__field,
+.tuner-diag {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.tuner-advanced__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.tuner-select {
+  min-height: var(--space-tap);
+  border: var(--border-width) solid var(--color-text);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  padding: 0 var(--space-3);
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.tuner-diag__live {
+  font-variant-numeric: tabular-nums;
+}
+
+.tuner-diag__text {
+  width: 100%;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  padding: var(--space-2);
+  font-family: ui-monospace, monospace;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--color-text);
+}
+
 .tuner-dock__live,
 .tuner-dock__idle,
 .tuner-dock__error {

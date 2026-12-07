@@ -5,18 +5,20 @@ import { detectionRange, INSTRUMENTS, type FretMode, type InstrumentId } from '.
 import type { WindowAnalyzerOptions } from './windowAnalyzer';
 
 export {
+  analyzePitch,
   analyzerSettingsFor,
   detectPitch,
   requiredWindow,
   rms,
   DEFAULT_PITCH_OPTIONS,
 } from './pitch';
-export type { PitchOptions, PitchReading } from './pitch';
+export type { PitchDetail, PitchOptions, PitchReading } from './pitch';
 export * from './tuning';
+export { A4_STORAGE_KEY, loadReferencePitch, saveReferencePitch } from './referencePitch';
 export { WindowAnalyzer } from './windowAnalyzer';
 export type { PitchMessage, WindowAnalyzerOptions } from './windowAnalyzer';
 export { createMicPitchSource, MicError, TUNER_AUDIO_CONSTRAINTS } from './micCapture';
-export type { MicErrorCode, PitchSource, PitchSourceHandlers } from './micCapture';
+export type { MicErrorCode, PitchDetailInfo, PitchSource, PitchSourceHandlers } from './micCapture';
 
 /**
  * Opções de análise (janela + faixa do detector) para instrumento e modo de casa.

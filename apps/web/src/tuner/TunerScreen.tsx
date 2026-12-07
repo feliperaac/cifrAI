@@ -8,6 +8,7 @@ import { CheckIcon } from '../components/ui/CheckIcon';
 import { Button } from '../components/ui/Button';
 import { tp, t, type MessageKey } from '../i18n';
 import { CentsMeter } from './CentsMeter';
+import { TunerAdvanced } from './TunerAdvanced';
 import { Headstock } from './Headstock';
 import { INSTRUMENT_IDS, instrumentLabel, stringNameOf } from './instruments';
 import { noteLabel } from './noteLabel';
@@ -313,7 +314,9 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
                   </div>
                 </>
               ) : (
-                <p className="tuner-rest">{t('tuner.rest')}</p>
+                <p className="tuner-rest">
+                  {tuner.settling ? t('tuner.settling') : t('tuner.rest')}
+                </p>
               )}
             </div>
 
@@ -325,6 +328,8 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
           </div>
         )}
       </div>
+
+      <TunerAdvanced tuner={tuner} />
 
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {liveText}

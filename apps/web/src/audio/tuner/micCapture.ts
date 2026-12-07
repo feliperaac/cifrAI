@@ -14,9 +14,18 @@ export class MicError extends Error {
   }
 }
 
+/** Dados extras de cada análise, usados pelo modo diagnóstico. */
+export interface PitchDetailInfo {
+  /** Melhor candidato mesmo quando rejeitado por clareza baixa. */
+  candidate: PitchReading | null;
+  rms: number;
+  /** Duração de um bloco de áudio em ms (prazo do cálculo). */
+  blockMs?: number;
+}
+
 export interface PitchSourceHandlers {
   /** `null` = silêncio/ruído na janela. */
-  onReading(reading: PitchReading | null, computeMs: number): void;
+  onReading(reading: PitchReading | null, computeMs: number, detail?: PitchDetailInfo): void;
   /** Stream encerrado de fora (aparelho desconectado, permissão revogada). */
   onEnded?(): void;
 }
@@ -126,7 +135,13 @@ export function createMicPitchSource(deps: MicCaptureDeps): PitchSource {
         }
         node.port.onmessage = (event: MessageEvent<PitchMessage>) => {
           const msg = event.data;
-          if (msg.type === 'pitch') handlers.onReading(msg.reading, msg.computeMs);
+          if (msg.type === 'pitch') {
+            handlers.onReading(msg.reading, msg.computeMs, {
+              candidate: msg.candidate ?? null,
+              rms: msg.rms ?? 0,
+              ...(msg.blockMs === undefined ? {} : { blockMs: msg.blockMs }),
+            });
+          }
         };
         const source = context.createMediaStreamSource(stream);
         // Saída muda: alguns navegadores só processam o nó se ele chegar ao destino.

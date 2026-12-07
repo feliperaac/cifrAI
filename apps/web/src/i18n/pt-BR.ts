@@ -64,6 +64,7 @@ export const messages = {
   'tuner.privacy': 'O áudio fica só no seu aparelho. Nada é gravado nem enviado.',
   'tuner.idle': 'Ligue o microfone para começar.',
   'tuner.rest': 'Toque uma corda solta',
+  'tuner.settling': 'Ouvindo…',
   'tuner.inTune': 'Afinada!',
   'tuner.low': 'Baixa: aperte a tarraxa',
   'tuner.high': 'Alta: afrouxe a tarraxa',
@@ -132,6 +133,23 @@ export const messages = {
   'tuner.error.unsupported':
     'Este navegador não permite usar o microfone. Tente o Chrome, Firefox ou Safari atualizado.',
   'tuner.error.failed': 'Algo deu errado com o microfone. Tente de novo.',
+  'tuner.advanced.title': 'Avançado',
+  'tuner.a4.label': 'Referência do lá (A4)',
+  'tuner.a4.hint':
+    'O padrão é 440 Hz. Mude só se o seu grupo ou o seu instrumento usa outra afinação.',
+  'tuner.a4.option': '{hz} Hz',
+  'tuner.a4.reset': 'Voltar a 440 Hz',
+  'tuner.diag.label': 'Modo diagnóstico',
+  'tuner.diag.hint':
+    'Mostra a frequência bruta, a clareza e o volume. Nada é enviado: você copia o texto e cola onde quiser.',
+  'tuner.diag.live': 'Bruta {raw} Hz · clareza {clarity} · volume {rms}',
+  'tuner.diag.noTone': 'sem tom',
+  'tuner.diag.copy': 'Copiar últimas leituras',
+  'tuner.diag.copied': 'Copiado: {n} leituras.',
+  'tuner.diag.copyFailed':
+    'Não foi possível copiar sozinho. Selecione o texto abaixo e copie com o dedo.',
+  'tuner.diag.empty': 'Ainda não há leituras. Ligue o microfone e toque uma corda.',
+  'tuner.diag.textLabel': 'Texto do diagnóstico',
   'profile.title': 'Perfil',
   'profile.description': 'Preferências do aplicativo.',
   'progress.title': 'Seu progresso',

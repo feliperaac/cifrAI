@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { STANDARD_TUNING_HZ } from '../chordNotes';
 import {
   centsBetween,
+  clampA4,
+  isHarmonicJump,
   foldOctave,
   isInTune,
   nearestNote,
@@ -94,11 +96,76 @@ describe('TunerTracker', () => {
     const t = new TunerTracker();
     for (let i = 0; i < 4; i += 1) t.push(at(0));
     const d3 = STANDARD_STRINGS[2]?.frequency ?? 146.83;
-    expect(t.push(d3)).toBeNull();
-    t.push(d3);
+    // Não apaga a tela: segura a corda anterior até 3 leituras coerentes da nova.
+    expect(t.push(d3)?.targetString?.number).toBe(3);
+    expect(t.push(d3)?.targetString?.number).toBe(3);
     const s = t.push(d3);
     expect(s?.targetString?.number).toBe(4);
     expect(s?.targetString?.note).toBe('D3');
+    expect(s?.cents).toBeCloseTo(0, 3);
+  });
+
+  it('leituras alternando entre oitavas não apagam a tela nem trocam de corda (F3-07)', () => {
+    const e4 = STANDARD_STRINGS[5]?.frequency ?? 329.63;
+    const t = new TunerTracker();
+    for (let i = 0; i < 4; i += 1) t.push(e4);
+    const outs = [e4 / 2, e4, e4 / 2, e4 / 2, e4, e4 / 2, e4, e4].map((f) => t.push(f));
+    for (const o of outs) {
+      expect(o).not.toBeNull();
+      expect(o?.targetString?.number).toBe(1);
+      expect(Math.abs(o?.cents ?? 99)).toBeLessThan(1);
+    }
+  });
+
+  it('salto de ~oitava só é aceito após octaveCommit leituras coerentes; 12ª idem', () => {
+    const e2 = STANDARD_STRINGS[0]?.frequency ?? 82.41;
+    for (const jump of [2, 3]) {
+      const t = new TunerTracker({ octaveCommit: 6 });
+      for (let i = 0; i < 4; i += 1) t.push(e2);
+      for (let i = 0; i < 5; i += 1) expect(t.push(e2 * jump)?.targetString?.number).toBe(6);
+      // 2x = 1200 cents: D3 +200 seria o resultado ingênuo; 3x ~ B3 (corda 2).
+      expect(t.push(e2 * jump)?.targetString?.number).not.toBe(6);
+    }
+  });
+
+  it('outliers incoerentes isolados não apagam nem zeram o histórico', () => {
+    const t = new TunerTracker();
+    for (let i = 0; i < 4; i += 1) t.push(at(0));
+    for (const f of [at(300), at(-250), at(500), at(-400)]) {
+      const s = t.push(f);
+      expect(s?.targetString?.number).toBe(3);
+    }
+    expect(t.push(at(2))?.targetString?.number).toBe(3);
+  });
+
+  it('referência A4 (430..450): alvos e nota seguem o A4, 440 continua o padrão', () => {
+    const a2 = STANDARD_STRINGS[1]?.frequency ?? 110;
+    const t432 = new TunerTracker({ a4Hz: 432 });
+    const f = a2 * (432 / 440);
+    let s = null;
+    for (let i = 0; i < 4; i += 1) s = t432.push(f);
+    expect(s?.targetString?.number).toBe(5);
+    expect(s?.cents).toBeCloseTo(0, 3);
+    expect(s?.inTune).toBe(true);
+    expect(s?.note).toBe('A2');
+    expect(s?.targetFrequency).toBeCloseTo(f, 6);
+    // Mesma frequência contra A4 = 440: 31,8 cents baixo.
+    t432.setReferencePitch(440);
+    s = t432.push(f);
+    expect(s?.cents).toBeCloseTo(1200 * Math.log2(432 / 440), 3);
+    expect(clampA4(Number.NaN)).toBe(440);
+    expect(clampA4(420)).toBe(430);
+    expect(clampA4(455)).toBe(450);
+    expect(clampA4(441.4)).toBe(441);
+  });
+
+  it('isHarmonicJump reconhece 1 oitava, 12ª e 2 oitavas', () => {
+    expect(isHarmonicJump(1200)).toBe(true);
+    expect(isHarmonicJump(-1190)).toBe(true);
+    expect(isHarmonicJump(1902)).toBe(true);
+    expect(isHarmonicJump(2400)).toBe(true);
+    expect(isHarmonicJump(500)).toBe(false);
+    expect(isHarmonicJump(700)).toBe(false);
   });
 
   it('modo manual: mede contra a corda escolhida e dobra erro de oitava', () => {
@@ -113,5 +180,65 @@ describe('TunerTracker', () => {
     );
     expect(far?.cents).toBeGreaterThan(400);
     expect(far?.inTune).toBe(false);
+  });
+});
+
+describe('TunerTracker: ataque da palhetada (com RMS)', () => {
+  const E4 = STANDARD_STRINGS[5]?.frequency ?? 329.63;
+  const cents = (c: number) => E4 * 2 ** (c / 1200);
+
+  it('sem RMS o comportamento é o de sempre (sem tratamento)', () => {
+    const t = new TunerTracker({ target: 'auto' });
+    for (let i = 0; i < 3; i += 1) t.push(cents(8));
+    expect(t.push(cents(8))?.cents).toBeCloseTo(8, 3);
+    expect(t.settling).toBe(false);
+  });
+
+  it('ignora leituras logo após a subida de volume e mantém a nota anterior na tela', () => {
+    const t = new TunerTracker({ target: 'auto' });
+    t.push(null, 0.004);
+    for (let i = 0; i < 10; i += 1) t.push(cents(-1), 0.05);
+    expect(t.push(cents(9), 0.2)?.cents).toBeCloseTo(-1, 3);
+    expect(t.settling).toBe(true);
+    for (let i = 0; i < 3; i += 1) expect(t.push(cents(9), 0.15)?.cents).toBeCloseTo(-1, 3);
+    // Fim do trecho ignorado: a leitura volta a entrar.
+    let last = t.push(cents(3), 0.1);
+    for (let i = 0; i < 4; i += 1) last = t.push(cents(3), 0.09);
+    expect(t.settling).toBe(false);
+    expect(last?.cents).toBeCloseTo(3, 1);
+  });
+
+  it('sem nota anterior fica sem leitura (a UI mostra "ouvindo") até o fim do ataque', () => {
+    const t = new TunerTracker({ target: 'auto' });
+    for (let i = 0; i < 3; i += 1) t.push(null, 0.004);
+    for (let i = 0; i < 5; i += 1) {
+      expect(t.push(cents(8), 0.2), `leitura ${i}`).toBeNull();
+      expect(t.settling || i === 4).toBe(true);
+    }
+    let shown = null;
+    for (let i = 0; i < 3; i += 1) shown = t.push(cents(3), 0.1);
+    expect(shown?.cents).toBeCloseTo(3, 1);
+  });
+
+  it('5 palhetadas em 3 s: quadro f0/3 aceito no ataque nunca mostra a 5ª corda nem apaga a tela', () => {
+    const t = new TunerTracker({ target: 'auto' });
+    const shown: (number | null)[] = [];
+    let blank = 0;
+    const feed = (f: number | null, rms: number) => {
+      const st = t.push(f, rms);
+      shown.push(st?.targetString?.number ?? null);
+      if (st === null && shown.some((n) => n !== null)) blank += 1;
+    };
+    // Cada palhetada a cada ~0,6 s (14 quadros de ~43 ms): ataque f0/3 (aceito, 0,87), 615 Hz, depois sustain.
+    for (let i = 0; i < 4; i += 1) feed(cents(1), 0.02);
+    for (let pluck = 0; pluck < 5; pluck += 1) {
+      feed(109.8, 0.21);
+      feed(pluck % 2 === 0 ? 615 : null, 0.15);
+      for (let k = 0; k < 12; k += 1)
+        feed(k % 5 === 4 ? null : cents(4 - k * 0.4), 0.06 - k * 0.003);
+    }
+    expect(shown.filter((n) => n === 5)).toHaveLength(0);
+    expect(blank).toBe(0);
+    expect(shown.at(-1)).toBe(1);
   });
 });

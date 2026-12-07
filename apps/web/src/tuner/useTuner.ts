@@ -7,12 +7,22 @@ import type {
   PitchSource,
   TunerState,
 } from '../audio/tuner';
+import { clampA4, loadReferencePitch, saveReferencePitch } from '../audio/tuner/referencePitch';
+import {
+  DEFAULT_BLOCK_MS,
+  DIAGNOSTIC_MAX_SAMPLES,
+  formatDiagnosticReport,
+  platformLabel,
+  type DiagnosticSample,
+} from './diagnosticsReport';
 
 export type TunerStatus = 'idle' | 'starting' | 'listening' | 'error';
 export type TunerTarget = 'auto' | number;
 export interface TunerConfig {
   instrument: InstrumentId;
   fret: FretMode;
+  /** Referência do lá central (430..450 Hz); ausente = 440. */
+  a4Hz?: number;
 }
 
 export interface TunerEngine {
@@ -25,7 +35,11 @@ export interface TunerEngine {
   ): {
     setTarget(target: TunerTarget): void;
     configure?(config: Partial<TunerConfig>): void;
-    push(frequency: number | null): TunerState | null;
+    /** Troca o A4 sem zerar o histórico. */
+    setReferencePitch?(a4Hz: number): void;
+    push(frequency: number | null, rms?: number): TunerState | null;
+    /** Dentro do trecho ignorado após uma palhetada. */
+    readonly settling?: boolean;
     reset(): void;
   };
   isMicError(error: unknown): MicErrorCode | null;
@@ -51,6 +65,20 @@ export const loadTunerEngine = (): Promise<TunerEngine> => {
 export interface UseTunerOptions {
   /** Injeção para testes. */
   loadEngine?: () => Promise<TunerEngine>;
+  /** Injeção para testes: referência inicial (padrão: a salva no aparelho, ou 440). */
+  initialA4Hz?: number;
+}
+
+export interface TunerDiagnostics {
+  enabled: boolean;
+  setEnabled(on: boolean): void;
+  /** Última leitura (para a linha ao vivo); null até chegar a primeira com o modo ligado. */
+  last: DiagnosticSample | null;
+  /** Leituras guardadas (máx. `DIAGNOSTIC_MAX_SAMPLES`, ~25 s). */
+  count: number;
+  /** Texto colável com as últimas leituras. */
+  report(): string;
+  clear(): void;
 }
 
 export interface UseTuner {
@@ -62,6 +90,8 @@ export interface UseTuner {
   cents: number | null;
   targetString: GuitarString | null;
   inTune: boolean;
+  /** Logo após uma palhetada e ainda sem nota na tela: a UI mostra "ouvindo" em vez de "toque uma corda". */
+  settling: boolean;
   target: TunerTarget;
   instrument: InstrumentId;
   /** Baixo: afinar a nota da 12ª casa (uma oitava acima da corda solta). */
@@ -71,6 +101,10 @@ export interface UseTuner {
   setTarget(target: TunerTarget): void;
   setInstrument(instrument: InstrumentId): void;
   setTwelfthFret(on: boolean): void;
+  /** Referência do lá central em Hz (430..450); salva neste aparelho. */
+  a4Hz: number;
+  setA4Hz(hz: number): void;
+  diagnostics: TunerDiagnostics;
 }
 
 export function useTuner(options: UseTunerOptions = {}): UseTuner {
@@ -78,7 +112,21 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
   const [status, setStatus] = useState<TunerStatus>('idle');
   const [error, setError] = useState<MicErrorCode | null>(null);
   const [reading, setReading] = useState<TunerState | null>(null);
+  const [settling, setSettling] = useState(false);
+  const clearReading = useCallback(() => {
+    setReading(null);
+    setSettling(false);
+  }, []);
   const [target, setTargetState] = useState<TunerTarget>('auto');
+  const [a4Hz, setA4State] = useState<number>(() =>
+    options.initialA4Hz === undefined ? loadReferencePitch() : clampA4(options.initialA4Hz),
+  );
+  const [diagEnabled, setDiagEnabledState] = useState(false);
+  const [diagLast, setDiagLast] = useState<DiagnosticSample | null>(null);
+  const [diagCount, setDiagCount] = useState(0);
+  const diagEnabledRef = useRef(false);
+  const diagSamples = useRef<DiagnosticSample[]>([]);
+  const diagStart = useRef(0);
 
   const sourceRef = useRef<PitchSource | null>(null);
   const trackerRef = useRef<ReturnType<TunerEngine['createTracker']> | null>(null);
@@ -86,7 +134,7 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
   const [instrument, setInstrumentState] = useState<InstrumentId>('guitar');
   const [twelfthFret, setTwelfthState] = useState(true);
   const twelfthRef = useRef(true);
-  const configRef = useRef<TunerConfig>({ instrument: 'guitar', fret: 'open' });
+  const configRef = useRef<TunerConfig>({ instrument: 'guitar', fret: 'open', a4Hz });
   // Invalida start() em voo quando stop()/desmontagem acontece antes de terminar.
   const runRef = useRef(0);
 
@@ -101,11 +149,11 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
     sourceRef.current = null;
     trackerRef.current?.reset();
     trackerRef.current = null;
-    setReading(null);
+    clearReading();
     setError(null);
     setStatus('idle');
     await source?.stop();
-  }, []);
+  }, [clearReading]);
 
   const start = useCallback(async () => {
     if (sourceRef.current !== null) return;
@@ -120,16 +168,41 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
       sourceRef.current = source;
       const tracker = engine.createTracker(targetRef.current, configRef.current);
       trackerRef.current = tracker;
+      diagStart.current = performance.now();
       await source.start({
-        onReading: (r) => {
+        onReading: (r, computeMs, detail) => {
           if (run !== runRef.current) return;
-          setReading(tracker.push(r === null ? null : r.frequency));
+          const state = tracker.push(r === null ? null : r.frequency, detail?.rms);
+          setReading(state);
+          setSettling(tracker.settling === true);
+          if (!diagEnabledRef.current) return;
+          const sample: DiagnosticSample = {
+            t: (performance.now() - diagStart.current) / 1000,
+            rawHz: detail?.candidate?.frequency ?? r?.frequency ?? null,
+            acceptedHz: r?.frequency ?? null,
+            clarity: detail?.candidate?.clarity ?? r?.clarity ?? null,
+            rms: detail?.rms ?? 0,
+            computeMs,
+            blockMs: detail?.blockMs ?? DEFAULT_BLOCK_MS,
+            shown: state
+              ? {
+                  note: state.note,
+                  stringNumber: state.targetString?.number ?? null,
+                  cents: state.cents,
+                  inTune: state.inTune,
+                }
+              : null,
+          };
+          diagSamples.current.push(sample);
+          if (diagSamples.current.length > DIAGNOSTIC_MAX_SAMPLES) diagSamples.current.shift();
+          setDiagLast(sample);
+          setDiagCount(diagSamples.current.length);
         },
         onEnded: () => {
           if (run !== runRef.current) return;
           sourceRef.current = null;
           trackerRef.current = null;
-          setReading(null);
+          clearReading();
           setError('failed');
           setStatus('error');
         },
@@ -153,27 +226,31 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
       setError(code);
       setStatus('error');
     }
-  }, [loadEngine]);
+  }, [loadEngine, clearReading]);
 
-  const setTarget = useCallback((next: TunerTarget) => {
-    targetRef.current = next;
-    setTargetState(next);
-    trackerRef.current?.setTarget(next);
-    setReading(null);
-  }, []);
+  const setTarget = useCallback(
+    (next: TunerTarget) => {
+      targetRef.current = next;
+      setTargetState(next);
+      trackerRef.current?.setTarget(next);
+      clearReading();
+    },
+    [clearReading],
+  );
 
   const applyConfig = useCallback(
-    (next: TunerConfig) => {
+    (picked: Pick<TunerConfig, 'instrument' | 'fret'>) => {
+      const next: TunerConfig = { ...picked, a4Hz: configRef.current.a4Hz ?? 440 };
       configRef.current = next;
       targetRef.current = 'auto';
       setTargetState('auto');
-      setReading(null);
+      clearReading();
       // configure() zera o histórico e volta a corda manual para 'auto'.
       trackerRef.current?.configure?.(next);
       // O worklet lê a faixa do detector só na criação: com o microfone ligado, recria a fonte.
       if (sourceRef.current !== null) void stop().then(start);
     },
-    [start, stop],
+    [start, stop, clearReading],
   );
 
   const setInstrument = useCallback(
@@ -199,6 +276,42 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
     [applyConfig],
   );
 
+  const setA4Hz = useCallback((hz: number) => {
+    const next = clampA4(hz);
+    setA4State(next);
+    configRef.current = { ...configRef.current, a4Hz: next };
+    saveReferencePitch(next);
+    trackerRef.current?.setReferencePitch?.(next);
+  }, []);
+
+  const setDiagEnabled = useCallback((on: boolean) => {
+    diagEnabledRef.current = on;
+    setDiagEnabledState(on);
+    if (!on) {
+      diagSamples.current = [];
+      setDiagLast(null);
+      setDiagCount(0);
+    }
+  }, []);
+
+  const clearDiagnostics = useCallback(() => {
+    diagSamples.current = [];
+    setDiagLast(null);
+    setDiagCount(0);
+  }, []);
+
+  const diagnosticsReport = useCallback((): string => {
+    const config = configRef.current;
+    return formatDiagnosticReport(diagSamples.current, {
+      instrument: config.instrument,
+      fret: config.fret,
+      target: String(targetRef.current),
+      a4Hz: config.a4Hz ?? 440,
+      platform: platformLabel(globalThis.navigator?.userAgent ?? ''),
+      date: new Date().toISOString().slice(0, 10),
+    });
+  }, []);
+
   // Libera o microfone ao desmontar (troca de rota) e quando a aba fica oculta.
   useEffect(() => {
     const onVisibility = () => {
@@ -219,6 +332,7 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
     cents: reading?.cents ?? null,
     targetString: reading?.targetString ?? null,
     inTune: reading?.inTune ?? false,
+    settling: reading === null && settling,
     target,
     instrument,
     twelfthFret,
@@ -227,5 +341,15 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
     setTarget,
     setInstrument,
     setTwelfthFret,
+    a4Hz,
+    setA4Hz,
+    diagnostics: {
+      enabled: diagEnabled,
+      setEnabled: setDiagEnabled,
+      last: diagLast,
+      count: diagCount,
+      report: diagnosticsReport,
+      clear: clearDiagnostics,
+    },
   };
 }

@@ -23,6 +23,8 @@ export function createMemoryAuthStore() {
         guardianConsentAt: user.guardianConsentAt ?? null,
         leftHanded: false,
         createdAt: session.createdAt,
+        disabledAt: null,
+        deletionScheduledFor: null,
       });
       sessions.set(session.id, toSession(session));
     },

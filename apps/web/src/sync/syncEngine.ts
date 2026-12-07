@@ -6,7 +6,7 @@ import {
 } from '@cifrai/shared';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { StoredRecord } from '../progress/eventStore';
-import { ApiError, NetworkError, type ApiClient } from './apiClient';
+import { ApiError, NetworkError, isAccountBlocked, type ApiClient } from './apiClient';
 import { nextRetryDelayMs, RETRY_AFTER_MAX_MS } from './backoff';
 import type { SessionMode, SessionStore } from './session';
 import { readSnapshot, snapshotEnvelope } from './snapshotCache';
@@ -270,7 +270,7 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
   }
 
   async function fail(error: unknown): Promise<void> {
-    if (error instanceof ApiError && error.status === 401) {
+    if ((error instanceof ApiError && error.status === 401) || isAccountBlocked(error)) {
       clearRetry();
       await session.getState().markExpired();
       patch({ status: 'session-expired', mode: 'expired' });

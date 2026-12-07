@@ -11,9 +11,10 @@ import {
   type AuthSessionResponse,
 } from '@cifrai/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { originOf } from '../activity/origin.js';
 import { AttemptLimiter } from '../auth/attempt-limiter.js';
-import { SESSION_COOKIE } from '../auth/csrf.js';
-import type { AuthService, IssuedSession } from '../auth/service.js';
+import { SESSION_COOKIE, type Credential } from '../auth/csrf.js';
+import type { AuthenticatedSession, AuthService, IssuedSession } from '../auth/service.js';
 import { AppError } from '../errors.js';
 
 export { SESSION_COOKIE };
@@ -68,6 +69,34 @@ export const clearSessionCookie = (reply: FastifyReply): void => {
   });
 };
 
+/** Codigos 403 de conta bloqueada: a sessao do navegador nao serve mais, o cookie sai junto com a resposta. */
+const BLOCKED_ACCOUNT_CODES = new Set(['ACCOUNT_DISABLED', 'ACCOUNT_PENDING_DELETION']);
+
+/**
+ * Autentica a credencial da requisicao (me e guard). 401 se invalida/expirada; 403 `ACCOUNT_*` se a conta foi
+ * desativada ou esta em exclusao (cookie limpo nos dois casos).
+ */
+export async function authenticateCredential(
+  auth: AuthService,
+  cred: Credential,
+  reply: FastifyReply,
+): Promise<AuthenticatedSession> {
+  let session: AuthenticatedSession | null;
+  try {
+    session = cred.via !== 'none' && cred.token ? await auth.authenticate(cred.token) : null;
+  } catch (err) {
+    if (err instanceof AppError && BLOCKED_ACCOUNT_CODES.has(err.code) && cred.via === 'cookie') {
+      clearSessionCookie(reply);
+    }
+    throw err;
+  }
+  if (!session) {
+    if (cred.via === 'cookie') clearSessionCookie(reply);
+    throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
+  }
+  return session;
+}
+
 function respondIssued(
   reply: FastifyReply,
   issued: IssuedSession,
@@ -111,7 +140,7 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
     { config: rateLimitConfig(limits.registerPerIp) },
     async (req, reply) => {
       const body = RegisterRequestSchema.parse(req.body);
-      const issued = await auth.register(body);
+      const issued = await auth.register(body, originOf(req));
       req.log.info({ userId: issued.user.id, delivery: issued.delivery }, 'auth.register');
       return respondIssued(reply, issued, 201);
     },
@@ -123,6 +152,7 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
     // Reserva a tentativa ANTES do verify (que e assincrono): requisicoes paralelas nao furam o limite.
     const slot = failuresPerEmail.take(key);
     if (!slot.allowed) {
+      await auth.recordLoginRateLimited(originOf(req), body.delivery);
       void reply.header('retry-after', String(slot.retryAfterSec));
       throw new AppError(
         429,
@@ -132,7 +162,7 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
     }
     const previous = req.credential.via === 'cookie' ? req.credential.token : undefined;
     try {
-      const issued = await auth.login(body, previous);
+      const issued = await auth.login(body, previous, originOf(req));
       failuresPerEmail.refund(key);
       req.log.info({ userId: issued.user.id, delivery: issued.delivery }, 'auth.login');
       return respondIssued(reply, issued, 200);
@@ -160,7 +190,7 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
       const body = GoogleLoginRequestSchema.parse(req.body);
       const previous = req.credential.via === 'cookie' ? req.credential.token : undefined;
       try {
-        const result = await auth.googleLogin(body, previous);
+        const result = await auth.googleLogin(body, previous, originOf(req));
         if (result.status === 'signup_required') {
           return reply.status(200).send(
             GoogleAuthResponseSchema.parse({
@@ -185,7 +215,7 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
     async (req, reply) => {
       const body = GoogleCompleteRequestSchema.parse(req.body);
       try {
-        const issued = await auth.googleComplete(body);
+        const issued = await auth.googleComplete(body, originOf(req));
         req.log.info({ userId: issued.user.id, delivery: issued.delivery }, 'auth.google.complete');
         return respondIssued(reply, issued, 201, 'authenticated');
       } catch (err) {
@@ -198,11 +228,7 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
 
   app.get('/v1/auth/me', { config: rateLimitConfig(limits.mePerIp) }, async (req, reply) => {
     const cred = req.credential;
-    const session = cred.via !== 'none' && cred.token ? await auth.authenticate(cred.token) : null;
-    if (!session) {
-      if (cred.via === 'cookie') clearSessionCookie(reply);
-      throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
-    }
+    const session = await authenticateCredential(auth, cred, reply);
     const body = MeResponseSchema.parse({
       user: session.user,
       progressEpoch: await progressEpoch(session.user.id),
@@ -218,7 +244,9 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
     { config: rateLimitConfig(limits.logoutPerIp) },
     async (req, reply) => {
       const cred = req.credential;
-      if (cred.via !== 'none' && cred.token) await auth.logout(cred.token);
+      if (cred.via !== 'none' && cred.token) {
+        await auth.logout(cred.token, originOf(req), cred.via === 'bearer' ? 'native' : 'web');
+      }
       if (cred.via === 'cookie') clearSessionCookie(reply);
       return reply.status(204).send();
     },

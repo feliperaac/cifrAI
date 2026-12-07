@@ -12,13 +12,26 @@ import {
   type RegisterRequest,
   type SessionDelivery,
 } from '@cifrai/shared';
+import {
+  UNKNOWN_ORIGIN,
+  noopActivityLog,
+  type ActivityLog,
+  type AuthEventInput,
+  type RequestOrigin,
+} from '../activity/types.js';
 import { AppError } from '../errors.js';
 import type { GoogleVerifier } from './google.js';
 import type { PasswordHasher } from './password.js';
 import { checkPasswordPolicy } from './password.js';
 import { signSignupToken, verifySignupToken } from './signup-token.js';
 import { generateSessionToken, hashSessionToken } from './tokens.js';
-import { clientKindFor, type AuthStore, type NewSession, type UserRecord } from './types.js';
+import {
+  clientKindFor,
+  type AuthStore,
+  type ClientKind,
+  type NewSession,
+  type UserRecord,
+} from './types.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Validade ociosa (deslizante) e teto absoluto da sessao. */
@@ -56,9 +69,31 @@ export interface AuthServiceDeps {
   /** Ausente quando GOOGLE_CLIENT_ID nao esta configurado: rotas do Google dao 503 GOOGLE_NOT_CONFIGURED. */
   googleVerifier?: GoogleVerifier;
   sessionSecret: string;
+  /** Registro de user_auth_events (ja "seguro": nunca rejeita). Ausente = nao grava (testes antigos). */
+  activity?: ActivityLog;
   now?: () => Date;
   newId?: () => string;
   newToken?: () => string;
+}
+
+/**
+ * 403 para conta desativada ou com exclusao agendada. Nao e 401: a identidade foi provada e o cliente nao deve
+ * tratar como "sessao expirada" (limpar credencial e pedir login de novo em loop). A mensagem nao diz quem
+ * desativou nem por que; quem chega aqui acertou a senha (ou o Google) ou ja tinha sessao.
+ */
+export function assertAccountActive(
+  user: Pick<UserRecord, 'disabledAt' | 'deletionScheduledFor'>,
+): void {
+  if (user.deletionScheduledFor) {
+    throw new AppError(
+      403,
+      'ACCOUNT_PENDING_DELETION',
+      'Esta conta esta com a exclusao agendada. Nao e possivel entrar agora.',
+    );
+  }
+  if (user.disabledAt) {
+    throw new AppError(403, 'ACCOUNT_DISABLED', 'Esta conta esta desativada.');
+  }
 }
 
 export const toAuthUser = (u: UserRecord): AuthUser => ({
@@ -81,11 +116,34 @@ export class AuthService {
   private readonly now: () => Date;
   private readonly newId: () => string;
   private readonly newToken: () => string;
+  private readonly activity: ActivityLog;
 
   constructor(private readonly deps: AuthServiceDeps) {
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? randomUUID;
     this.newToken = deps.newToken ?? generateSessionToken;
+    this.activity = deps.activity ?? noopActivityLog;
+  }
+
+  private record(
+    origin: RequestOrigin,
+    type: AuthEventInput['type'],
+    userId: string | null,
+    clientKind: ClientKind | null,
+    reason?: AuthEventInput['reason'],
+  ): Promise<void> {
+    return this.activity.recordAuthEvent({
+      type,
+      userId,
+      clientKind,
+      ...(reason ? { reason } : {}),
+      ...origin,
+    });
+  }
+
+  /** Login bloqueado por limite de tentativas do e-mail (a rota decide): sem conta associada, sem e-mail. */
+  recordLoginRateLimited(origin: RequestOrigin, delivery: SessionDelivery): Promise<void> {
+    return this.record(origin, 'login_failed', null, clientKindFor(delivery), 'rate_limited');
   }
 
   private buildSession(userId: string, delivery: SessionDelivery, now: Date) {
@@ -122,7 +180,10 @@ export class AuthService {
     return now;
   }
 
-  async register(input: RegisterRequest): Promise<IssuedSession> {
+  async register(
+    input: RegisterRequest,
+    origin: RequestOrigin = UNKNOWN_ORIGIN,
+  ): Promise<IssuedSession> {
     const req = { ...input, password: input.password.normalize('NFC') };
     const problem = checkPasswordPolicy(req.password, req.email);
     if (problem) throw new AppError(400, 'WEAK_PASSWORD', WEAK_MESSAGES[problem]);
@@ -151,6 +212,7 @@ export class AuthService {
       session,
       DEFAULT_DAILY_GOAL_XP,
     );
+    await this.record(origin, 'register', userId, clientKindFor(req.delivery));
     return {
       user: toAuthUser({
         id: userId,
@@ -164,6 +226,8 @@ export class AuthService {
         locale: DEFAULT_USER_LOCALE,
         leftHanded: false,
         createdAt: now,
+        disabledAt: null,
+        deletionScheduledFor: null,
       }),
       token,
       expiresAt: session.expiresAt,
@@ -172,21 +236,49 @@ export class AuthService {
   }
 
   /** `previousToken`: sessao do cookie anterior, revogada so apos o login bem-sucedido. */
-  async login(input: LoginRequest, previousToken?: string): Promise<IssuedSession> {
+  async login(
+    input: LoginRequest,
+    previousToken?: string,
+    origin: RequestOrigin = UNKNOWN_ORIGIN,
+  ): Promise<IssuedSession> {
     const req = { ...input, password: input.password.normalize('NFC') };
     const user = await this.deps.store.findUserByEmail(req.email);
     // Mesma resposta e mesmo custo de CPU para e-mail inexistente e senha errada.
     const ok = user?.passwordHash
       ? await this.deps.hasher.verify(user.passwordHash, req.password)
       : (await this.deps.hasher.verifyDummy(req.password), false);
+    const kind = clientKindFor(req.delivery);
     if (!user || !ok) {
+      // Senha errada de conta desativada cai aqui: o estado da conta so aparece depois de acertar a senha.
+      await this.record(
+        origin,
+        'login_failed',
+        user?.id ?? null,
+        kind,
+        user ? 'bad_password' : 'unknown_email',
+      );
       throw new AppError(401, 'INVALID_CREDENTIALS', 'E-mail ou senha incorretos.');
     }
+    await this.assertActiveRecording(user, origin, kind);
     const now = this.now();
     const { token, session } = this.buildSession(user.id, req.delivery, now);
     await this.deps.store.createSession(session, now);
-    if (previousToken) await this.logout(previousToken);
+    if (previousToken) await this.revokeToken(previousToken);
+    await this.record(origin, 'login_ok', user.id, kind);
     return { user: toAuthUser(user), token, expiresAt: session.expiresAt, delivery: req.delivery };
+  }
+
+  private async assertActiveRecording(
+    user: UserRecord,
+    origin: RequestOrigin,
+    kind: ClientKind,
+  ): Promise<void> {
+    try {
+      assertAccountActive(user);
+    } catch (err) {
+      await this.record(origin, 'login_failed', user.id, kind, 'account_disabled');
+      throw err;
+    }
   }
 
   private requireGoogle(): GoogleVerifier {
@@ -201,14 +293,21 @@ export class AuthService {
    * Conta existente (por `sub`) entra; `sub` novo recebe `signup_required` e NADA e gravado. Sem vinculo
    * automatico por e-mail: e-mail ja usado por outra conta e 409 (ADR-0006 §3).
    */
-  async googleLogin(input: GoogleLoginRequest, previousToken?: string): Promise<GoogleLoginResult> {
+  async googleLogin(
+    input: GoogleLoginRequest,
+    previousToken?: string,
+    origin: RequestOrigin = UNKNOWN_ORIGIN,
+  ): Promise<GoogleLoginResult> {
     const identity = await this.requireGoogle().verify(input.credential);
     const existing = await this.deps.store.findUserByGoogleSub(identity.sub);
     if (existing) {
+      const kind = clientKindFor(input.delivery);
+      await this.assertActiveRecording(existing, origin, kind);
       const now = this.now();
       const { token, session } = this.buildSession(existing.id, input.delivery, now);
       await this.deps.store.createSession(session, now);
-      if (previousToken) await this.logout(previousToken);
+      if (previousToken) await this.revokeToken(previousToken);
+      await this.record(origin, 'google_login', existing.id, kind);
       return {
         status: 'authenticated',
         issued: {
@@ -231,7 +330,10 @@ export class AuthService {
   }
 
   /** Unico ponto que cria conta Google: idade e consentimento sao checados antes de qualquer escrita. */
-  async googleComplete(input: GoogleCompleteRequest): Promise<IssuedSession> {
+  async googleComplete(
+    input: GoogleCompleteRequest,
+    origin: RequestOrigin = UNKNOWN_ORIGIN,
+  ): Promise<IssuedSession> {
     this.requireGoogle();
     const now = this.now();
     const claims = verifySignupToken(input.signupToken, this.deps.sessionSecret, now);
@@ -262,6 +364,7 @@ export class AuthService {
       session,
       DEFAULT_DAILY_GOAL_XP,
     );
+    await this.record(origin, 'google_signup', userId, clientKindFor(input.delivery));
     return {
       user: toAuthUser({
         id: userId,
@@ -275,6 +378,8 @@ export class AuthService {
         locale: DEFAULT_USER_LOCALE,
         leftHanded: false,
         createdAt: now,
+        disabledAt: null,
+        deletionScheduledFor: null,
       }),
       token,
       expiresAt: session.expiresAt,
@@ -295,6 +400,8 @@ export class AuthService {
     ) {
       return null;
     }
+    // Depois das checagens de sessao: sessao morta de conta desativada continua sendo 401 (nao revela o estado).
+    assertAccountActive(user);
     if (now.getTime() - session.lastSeenAt.getTime() < SESSION_TOUCH_INTERVAL_MS) {
       return { user: toAuthUser(user), expiresAt: session.expiresAt, refreshed: false };
     }
@@ -305,11 +412,24 @@ export class AuthService {
     return { user: toAuthUser(user), expiresAt, refreshed: true };
   }
 
-  /** Idempotente: token desconhecido ou ja revogado nao e erro. */
-  async logout(token: string): Promise<void> {
-    await this.deps.store.revokeSession(
+  private revokeToken(token: string): Promise<void> {
+    return this.deps.store.revokeSession(
       hashSessionToken(token, this.deps.sessionSecret),
       this.now(),
     );
+  }
+
+  /** Idempotente: token desconhecido ou ja revogado nao e erro (e nao gera evento). */
+  async logout(
+    token: string,
+    origin: RequestOrigin = UNKNOWN_ORIGIN,
+    clientKind: ClientKind | null = null,
+  ): Promise<void> {
+    const found = await this.deps.store.findSessionByTokenHash(
+      hashSessionToken(token, this.deps.sessionSecret),
+    );
+    const userId = found && !found.session.revokedAt ? found.session.userId : null;
+    await this.revokeToken(token);
+    if (userId) await this.record(origin, 'logout', userId, clientKind);
   }
 }

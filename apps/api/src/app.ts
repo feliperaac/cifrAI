@@ -4,6 +4,8 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import { createSafeActivityLog } from './activity/safe.js';
+import type { ActivityLog } from './activity/types.js';
 import { registerCredentials } from './auth/csrf.js';
 import { createGoogleVerifier, type GoogleVerifier } from './auth/google.js';
 import { registerUserGuard } from './auth/guard.js';
@@ -18,6 +20,7 @@ import { serializeError } from './log-serializers.js';
 import { registerNulGuard } from './nul-guard.js';
 import { ProgressService } from './progress/service.js';
 import type { ProgressStore } from './progress/types.js';
+import { createPostgresActivityLog } from './repositories/activity-repository.js';
 import { createPostgresAuthStore } from './repositories/auth-repository.js';
 import { createPostgresProgressStore } from './repositories/progress-repository.js';
 import { DEFAULT_AUTH_LIMITS, authRoutes, type AuthLimits } from './routes/auth.js';
@@ -37,6 +40,8 @@ export interface BuildAppOptions {
   googleVerifier?: GoogleVerifier;
   /** Catalogo de conteudo (padrao: vazio; o server.ts carrega de packages/content). */
   catalog?: ContentCatalog;
+  /** Substitui o registro de user_auth_events/sync_batches (testes sem banco); sempre embrulhado em fail-open. */
+  activityLog?: ActivityLog;
   /** Injeta o store de progresso (testes sem banco). */
   progressStore?: ProgressStore;
   /** Substitui o relogio do servico de progresso (testes de tempo). */
@@ -129,6 +134,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     errorResponseBuilder: () =>
       new AppError(429, 'RATE_LIMITED', 'Muitas tentativas. Aguarde um pouco e tente de novo.'),
   });
+  const activity = createSafeActivityLog(
+    opts.activityLog ?? createPostgresActivityLog(db),
+    app.log,
+  );
   const googleVerifier =
     opts.googleVerifier ??
     (config.googleClientId ? createGoogleVerifier({ clientId: config.googleClientId }) : undefined);
@@ -138,6 +147,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       store: createPostgresAuthStore(db),
       hasher: createArgon2Hasher(),
       sessionSecret: config.sessionSecret,
+      activity,
       ...(googleVerifier ? { googleVerifier } : {}),
     });
   // Escopo unico de /v1: credencial + CSRF/Origin valem para toda rota registrada aqui dentro.
@@ -169,6 +179,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     progressRoutes(v1, {
       progress,
       catalog,
+      activity,
       syncGuard: guard({ max: cfg.syncPerUserPerMin, windowMs: 60_000 }),
       readGuard: guard(),
       limits: {

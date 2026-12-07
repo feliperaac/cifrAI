@@ -15,10 +15,13 @@ interface UserRow {
   locale: string;
   left_handed: boolean;
   created_at: Date;
+  disabled_at: Date | null;
+  deletion_scheduled_for: Date | null;
 }
 
 const USER_COLUMNS = `u.id, u.email, u.password_hash, u.google_sub, u.display_name, u.birth_date,
-       u.guardian_consent_at, u.timezone, u.locale, u.left_handed, u.created_at`;
+       u.guardian_consent_at, u.timezone, u.locale, u.left_handed, u.created_at, u.disabled_at,
+       u.deletion_scheduled_for`;
 
 const toUser = (r: UserRow): UserRecord => ({
   id: r.id,
@@ -32,6 +35,8 @@ const toUser = (r: UserRow): UserRecord => ({
   locale: r.locale,
   leftHanded: r.left_handed,
   createdAt: r.created_at,
+  disabledAt: r.disabled_at,
+  deletionScheduledFor: r.deletion_scheduled_for,
 });
 
 async function insertSession(conn: PoolClient, s: NewSession): Promise<void> {

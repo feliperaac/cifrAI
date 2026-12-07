@@ -30,6 +30,11 @@ Tomadas pelo usuário depois da segunda opinião do Gemini ("sigo com seus ponto
 - **Rebuild:** `rebuildUserProjections` (`apps/api/src/progress/rebuild.ts`) reaproveita a mesma dobra do sync (`projectEvents`, extraída para `projection.ts`; não havia rebuild antes, só o fold incremental). Roda sob `lockState` (FOR UPDATE) no início de cada sync e antes de `GET /v1/progress` quando `rebuild_pending = true`, e limpa o flag na mesma transação. Soma 1 a `state_version`; não mexe em `progress_epoch`.
 - **Cliente (mínimo):** o engine envia a época do snapshot em cache; ao ver `PROGRESS_RESET` num resultado, depois de drenar o outbox, chama `storage.resetAccountProgress()` (apaga snapshot, confirmados e a quarentena de conta com esse código; mantém o outbox novo e a sessão) e baixa o estado novo. A UI de aviso é da F1-26.8.
 
+### Notas de implementação da F1-26.4 (2026-12-07, `backend-api`; prevalecem sobre o texto abaixo)
+
+- **Gravação:** a API só faz `INSERT` (sem `RETURNING`) em `user_auth_events` e `sync_batches`, no próprio caminho da requisição, e é **fail-open**: erro ao gravar vira `warn` sem IP/UA/e-mail e a operação segue. `login_failed` usa `bad_password`, `unknown_email` (sem `user_id`), `rate_limited` (limite por e-mail, sem `user_id`) e `account_disabled` (também para conta em exclusão, o CHECK não tem valor próprio). `me`/guard bloqueados não geram evento. `sync_batches` guarda contagens e códigos de rejeição; duração e época só no log de aplicação (não há colunas).
+- **Conta bloqueada:** `403 ACCOUNT_DISABLED` / `403 ACCOUNT_PENDING_DELETION` no login (senha ou Google corretos), em `GET /v1/auth/me` e no guard de `/v1`; pendente de exclusão prevalece. Senha errada devolve sempre `401 INVALID_CREDENTIALS`; sessão revogada/expirada continua `401`. Os dois 403 limpam o cookie. O cliente trata o 403 como sessão expirada (outbox preservado) até a tela da F1-26.8.
+
 ## Contexto
 
 O usuário pediu uma página de administração **não listada** no app para acompanhar cadastros e logs de usuário, limpar o progresso de uma conta quando solicitado e operar a conta (revogar sessões, desativar, excluir). Pediu também que o próprio usuário possa **excluir a conta no perfil** (F1-27).

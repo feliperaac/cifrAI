@@ -5,10 +5,13 @@ import {
   ReviewDueQuerySchema,
   ReviewDueResponseSchema,
   SYNC_MAX_BODY_BYTES,
+  SYNC_REJECT_CODES,
   SyncRequestSchema,
   SyncResponseSchema,
 } from '@cifrai/shared';
 import type { FastifyInstance } from 'fastify';
+import { originOf } from '../activity/origin.js';
+import type { ActivityLog } from '../activity/types.js';
 import type { UserHook } from '../auth/guard.js';
 import type { ContentCatalog } from '../content/catalog.js';
 import type { ProgressService } from '../progress/service.js';
@@ -29,6 +32,8 @@ export const DEFAULT_PROGRESS_LIMITS: ProgressLimits = {
 export interface ProgressRoutesOptions {
   progress: ProgressService;
   catalog: ContentCatalog;
+  /** Registro de sync_batches (fail-open: erro ao gravar nao derruba o sync). */
+  activity: ActivityLog;
   /** Guarda de sessao para POST (preParsing), ja com o limite por usuario do sync. */
   syncGuard: UserHook;
   /** Guarda de sessao para GET (preValidation), sem limite por usuario. */
@@ -45,6 +50,8 @@ function matchesEtag(header: string | undefined, etag: string): boolean {
     .some((v) => v === '*' || v === etag);
 }
 
+const REJECT_CODES: ReadonlySet<string> = new Set(SYNC_REJECT_CODES);
+
 const perMinute = (max: number) => ({ rateLimit: { max, timeWindow: 60_000 } });
 
 /** Registrar DENTRO do escopo `/v1` do app.ts: la existem `req.credential` e a checagem de origem. */
@@ -60,9 +67,31 @@ export function progressRoutes(app: FastifyInstance, opts: ProgressRoutesOptions
     },
     async (req) => {
       const body = SyncRequestSchema.parse(req.body);
+      const startedAt = performance.now();
       const { response, stats } = await progress.sync(req.authUser, body);
-      // Log so com contagens e codigos: nunca payload, ids de evento nem datas do aluno.
-      req.log.info({ userId: req.authUser.id, ...stats }, 'sync');
+      const rejectCodes = Object.fromEntries(
+        Object.entries(stats.codes).filter(([code]) => REJECT_CODES.has(code)),
+      );
+      // Um registro por lote que chegou ao fim: so contagens e codigos de rejeicao, nunca payload nem ids de evento.
+      await opts.activity.recordSyncBatch({
+        userId: req.authUser.id,
+        deviceId: body.deviceId.toLowerCase(),
+        accepted: stats.accepted,
+        duplicate: stats.duplicate,
+        rejected: stats.rejected,
+        rejectCodes,
+        ...originOf(req),
+      });
+      // sync_batches nao tem colunas de duracao nem de epoca (V012): ficam so no log de aplicacao.
+      req.log.info(
+        {
+          userId: req.authUser.id,
+          ...stats,
+          progressEpoch: response.state.progressEpoch,
+          durationMs: Math.round(performance.now() - startedAt),
+        },
+        'sync',
+      );
       return SyncResponseSchema.parse(response);
     },
   );

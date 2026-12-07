@@ -15,6 +15,10 @@ export interface UserRecord {
   locale: string;
   leftHanded: boolean;
   createdAt: Date;
+  /** Conta desativada (admin ou exclusao agendada); null = ativa. */
+  disabledAt: Date | null;
+  /** Exclusao agendada (janela de arrependimento); implica `disabledAt` (CHECK do banco). */
+  deletionScheduledFor: Date | null;
 }
 
 export type ClientKind = 'web' | 'native';

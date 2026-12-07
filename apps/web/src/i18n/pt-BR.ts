@@ -194,6 +194,10 @@ export const messages = {
   'account.error.weak': 'Essa senha é fácil de adivinhar. Escolha outra, mais longa ou diferente.',
   'account.error.registerFailed':
     'Não conseguimos criar a conta com esse e-mail. Se ele já é seu, toque em Entrar; se não, use outro e-mail.',
+  'account.error.disabled':
+    'Esta conta está desativada. Fale com o suporte se achar que é um engano.',
+  'account.error.pendingDeletion':
+    'Esta conta está com a exclusão agendada, por isso não é possível entrar agora.',
   'account.error.rate': 'Muitas tentativas. Espere um pouco e tente de novo.',
   'account.error.offline': 'Sem conexão. Conecte-se e tente de novo.',
   'account.error.generic': 'Algo deu errado. Tente de novo em instantes.',

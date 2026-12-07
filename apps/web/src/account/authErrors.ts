@@ -16,6 +16,10 @@ export function authErrorKey(err: unknown, flow: AuthErrorFlow): MessageKey {
   switch (err.code) {
     case 'INVALID_CREDENTIALS':
       return 'account.error.credentials';
+    case 'ACCOUNT_DISABLED':
+      return 'account.error.disabled';
+    case 'ACCOUNT_PENDING_DELETION':
+      return 'account.error.pendingDeletion';
     case 'EMAIL_TAKEN':
       return google ? 'account.error.googleEmailTaken' : 'account.error.registerFailed';
     case 'WEAK_PASSWORD':

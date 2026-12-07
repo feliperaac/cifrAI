@@ -235,7 +235,7 @@ db_integracao() {
   dbcompose run --rm --no-deps -e RUN_DB_TESTS=1 \
     -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" \
     api pnpm exec vitest run src/routes/auth.integration.test.ts src/routes/progress.integration.test.ts \
-    src/routes/progress-reset.integration.test.ts
+    src/routes/progress-reset.integration.test.ts src/routes/activity.integration.test.ts
 }
 
 # ---------- pipeline ----------

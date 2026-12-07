@@ -19,6 +19,9 @@ describe('authErrorKey (ADR-0006)', () => {
     ['EMAIL_TAKEN', 'google', 'account.error.googleEmailTaken'],
     ['EMAIL_TAKEN', 'googleComplete', 'account.error.googleEmailTaken'],
     ['EMAIL_TAKEN', 'register', 'account.error.registerFailed'],
+    ['ACCOUNT_DISABLED', 'login', 'account.error.disabled'],
+    ['ACCOUNT_PENDING_DELETION', 'login', 'account.error.pendingDeletion'],
+    ['ACCOUNT_DISABLED', 'google', 'account.error.disabled'],
     ['VALIDATION_ERROR', 'googleComplete', 'account.error.validation'],
   ] as const)('%s em %s', (code, flow, key) => {
     expect(authErrorKey(api(code), flow)).toBe(key);

@@ -1,5 +1,5 @@
 import type { AuthUser } from '@cifrai/shared';
-import { ApiError, NetworkError } from '../sync/apiClient';
+import { ApiError, NetworkError, isAccountBlocked } from '../sync/apiClient';
 import {
   clearAccountData,
   discardGuestProgress,
@@ -27,7 +27,10 @@ export async function restoreSession(): Promise<void> {
     // Outbox pendente de outra conta: não envia ao usuário errado; a UI de entrada trata.
     accountStore.setState({ phase: 'ready', user: null });
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401 && session.getState().mode === 'account') {
+    if (
+      ((err instanceof ApiError && err.status === 401) || isAccountBlocked(err)) &&
+      session.getState().mode === 'account'
+    ) {
       await session.getState().markExpired();
     }
     accountStore.setState({ phase: 'ready', user: null });

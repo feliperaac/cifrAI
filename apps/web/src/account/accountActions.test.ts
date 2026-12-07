@@ -53,6 +53,21 @@ describe('restoreSession', () => {
     expect((await rt.storage.counts()).account).toBe(1);
   });
 
+  it.each(['ACCOUNT_DISABLED', 'ACCOUNT_PENDING_DELETION'])(
+    '403 %s com conta local: marca expirada e preserva o outbox',
+    async (code) => {
+      const { rt } = setupRuntime({
+        me: () => Promise.reject(new ApiError(403, code, 'x')),
+        sync: () => Promise.reject(new NetworkError()),
+      });
+      await rt.session.getState().signIn(USER_ID);
+      await addLesson(rt.storage, 'account');
+      await restoreSession();
+      expect(rt.session.getState().mode).toBe('expired');
+      expect((await rt.storage.counts()).account).toBe(1);
+    },
+  );
+
   it('401 de convidado: segue convidado', async () => {
     const { rt } = setupRuntime({ me: () => Promise.reject(unauthorized()) });
     await restoreSession();

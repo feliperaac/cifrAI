@@ -1,7 +1,7 @@
 import type { AuthUser } from '@cifrai/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from '../errors.js';
-import { clearSessionCookie, setSessionCookie } from '../routes/auth.js';
+import { authenticateCredential, setSessionCookie } from '../routes/auth.js';
 import { AttemptLimiter } from './attempt-limiter.js';
 import type { AuthService } from './service.js';
 
@@ -28,12 +28,7 @@ export function registerUserGuard(
     const limiter = perUser ? new AttemptLimiter(perUser) : null;
     return async (req, reply) => {
       const cred = req.credential;
-      const session =
-        cred.via !== 'none' && cred.token ? await auth.authenticate(cred.token) : null;
-      if (!session) {
-        if (cred.via === 'cookie') clearSessionCookie(reply);
-        throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
-      }
+      const session = await authenticateCredential(auth, cred, reply);
       if (session.refreshed && cred.via === 'cookie') {
         setSessionCookie(reply, cred.token, session.expiresAt);
       }

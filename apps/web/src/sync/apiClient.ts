@@ -32,6 +32,15 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 403 `ACCOUNT_DISABLED`/`ACCOUNT_PENDING_DELETION` (ADR-0007): a conta não pode mais usar a sessão. Tratado como
+ * sessão expirada (para o laço de retentativas; o outbox fica). A tela de aviso é da F1-26.8.
+ */
+export const isAccountBlocked = (err: unknown): boolean =>
+  err instanceof ApiError &&
+  err.status === 403 &&
+  (err.code === 'ACCOUNT_DISABLED' || err.code === 'ACCOUNT_PENDING_DELETION');
+
 /** Sem resposta: rede caiu, timeout ou bloqueio (CORS/mixed content). */
 export class NetworkError extends Error {
   constructor(message = 'Network request failed') {

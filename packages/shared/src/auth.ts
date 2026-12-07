@@ -195,6 +195,10 @@ export const AUTH_ERROR_CODES = [
   'EMAIL_TAKEN',
   'INVALID_CREDENTIALS',
   'UNAUTHORIZED',
+  /** Conta desativada (admin ou exclusao em andamento sem janela): 403; so quem provou a credencial ve este codigo. */
+  'ACCOUNT_DISABLED',
+  /** Conta com exclusao agendada (janela de arrependimento, ADR-0007): 403. */
+  'ACCOUNT_PENDING_DELETION',
   'CSRF_REJECTED',
   'RATE_LIMITED',
   'AGE_NOT_ALLOWED',

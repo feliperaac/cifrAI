@@ -269,6 +269,23 @@ describe('401 e sessão', () => {
     expect(api.syncCalls).toHaveLength(1); // nenhuma tentativa nova
   });
 
+  it.each(['ACCOUNT_DISABLED', 'ACCOUNT_PENDING_DELETION'])(
+    '403 %s para como sessão expirada, sem retentativas e sem apagar o outbox',
+    async (code) => {
+      const api = fakeApi(() => {
+        throw new ApiError(403, code, 'conta bloqueada');
+      });
+      const h = await setup(api);
+      const id = await addLesson(h.storage, 'account');
+      await h.engine.run('manual');
+      expect(status(h)).toMatchObject({ status: 'session-expired', mode: 'expired', pending: 1 });
+      expect(idsOf(await h.storage.list('account'))).toEqual([id]);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await h.engine.run('online');
+      expect(api.syncCalls).toHaveLength(1);
+    },
+  );
+
   it('novos eventos com a sessão expirada continuam indo para o outbox da conta e saem após novo login', async () => {
     let reject = true;
     const base = fakeApi();

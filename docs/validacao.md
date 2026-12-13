@@ -31,6 +31,7 @@ Código de saída: `0` tudo ok; `1` alguma etapa falhou (o resumo diz qual); `2`
 | db integracao da API          | `auth.integration.test.ts` e `progress.integration.test.ts`: register/login/me/logout, cookie, CSRF, rate limit, efeitos no banco e sync idempotente contra o Postgres efêmero (`RUN_DB_TESTS=1`); descartado com o banco |
 | db progress-model             | Modelo de progresso: privilégios mínimos, cascade, constraints, lote `unnest + ON CONFLICT`; tudo com rollback |
 | db auth-events-reason         | V023: `user_auth_events.reason` aceita `deletion_not_pending` e recusa motivos inválidos; tudo com rollback |
+| db account-activity           | V025: funções de leitura do próprio histórico (só o próprio usuário, IP truncado, limite 200, EXECUTE só do cifrai_app) e tipos novos; tudo com rollback |
 
 ## Comportamentos importantes
 

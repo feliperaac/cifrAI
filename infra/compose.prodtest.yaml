@@ -1,0 +1,16 @@
+# Prova do modo prod real num projeto ISOLADO (infra/scripts/test-prod-local.sh, projeto cifrai-prodtest), SOBRE
+# compose.yaml + compose.prod.yaml + infra/compose.local-build.yaml: sub-rede propria (172.31.246.0/24; dev/prod real usam .250,
+# dbtest .249, deploytest .248, stacktest .247) e portas altas aleatorias so em 127.0.0.1 (nunca 80/443/8088/8443).
+services:
+  proxy:
+    ports: !override
+      - '127.0.0.1:${HTTP_PORT}:80'
+      - '127.0.0.1:${HTTPS_PORT}:443'
+    networks: !override
+      internal:
+        ipv4_address: 172.31.246.10
+networks:
+  internal:
+    ipam:
+      config: !override
+        - subnet: 172.31.246.0/24

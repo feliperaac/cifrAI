@@ -8,7 +8,7 @@ x-logging: &logging
 services:
   # PostgreSQL (ADR-0005). Papeis/schema criados por infra/postgres/init/01-roles.sh (so em volume vazio).
   postgres:
-    image: postgres:17.12-alpine
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     environment:
       POSTGRES_USER: cifrai_admin
       POSTGRES_DB: postgres
@@ -116,7 +116,7 @@ services:
     networks: [internal]
 
   proxy:
-    image: caddy:2.10.2-alpine
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     user: '1000:1000'
     # Permite usuario nao-root bindar 80/443 dentro do container.
     sysctls:
@@ -157,7 +157,7 @@ services:
 
   # One-shot: docker compose --profile migrate run --rm migrate [info|validate|migrate]
   migrate:
-    image: flyway/flyway:13.12.2-alpine
+    image: flyway/flyway:13.12.2-alpine@sha256:f5b9740a05ef38fc31356dcf2e7796dafc693ea289546e82c7699d37f83349af
     profiles: ['migrate']
     user: '1000:1000'
     command: ['migrate']

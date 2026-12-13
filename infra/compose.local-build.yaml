@@ -1,0 +1,18 @@
+# Override SOBRE compose.yaml + compose.prod.yaml: constroi api/web localmente (sem GHCR) com tag = git SHA.
+# Mantem TODO o hardening de compose.prod.yaml (read_only, cap_drop ALL, no-new-privileges, pids_limit, limites, sem bind mount de codigo).
+#   IMAGE_TAG=git-<sha> docker compose -f compose.yaml -f compose.prod.yaml -f infra/compose.local-build.yaml build api web
+# Usado por infra/scripts/cutover-8088.sh (producao no servidor unico, portas 8088/8443 via HTTP_PORT/HTTPS_PORT do .env).
+# Quando o GHCR/CI voltar a ser a origem das imagens, basta omitir este arquivo (compose.prod.yaml volta a puxar do GHCR).
+services:
+  api:
+    image: cifrai-api:${IMAGE_TAG:?defina IMAGE_TAG (git-<sha>)}
+    build: !override
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+      target: prod
+  web:
+    image: cifrai-web:${IMAGE_TAG:?defina IMAGE_TAG (git-<sha>)}
+    build: !override
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+      target: prod

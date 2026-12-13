@@ -36,6 +36,13 @@
 	@nocache path / /index.html /admin /admin/ /admin/index.html /sw.js /registerSW.js /manifest.webmanifest
 	header @nocache Cache-Control "no-cache"
 
+	# Fontes e artefatos de dev nunca existem em prod (dist so tem assets compilados): 404 explicito, nunca o fallback SPA
+	# (que devolveria o index.html com 200 para /src/main.tsx e afins).
+	@devpaths path /src/* /node_modules/* /@vite/* /@fs/* /@id/* /@react-refresh *.ts *.tsx *.map
+	handle @devpaths {
+		respond 404
+	}
+
 	# /assets e /fonts sao estritos: arquivo inexistente = 404, nunca o index.html do app (F1-26.9 M3: no host do admin
 	# isso poria o app do aluno na origem do admin). So rotas de navegacao caem no fallback SPA.
 	@static path /assets/* /fonts/*

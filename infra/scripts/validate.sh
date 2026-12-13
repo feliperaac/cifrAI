@@ -144,7 +144,7 @@ derrubar_stack() {
 limpar_stub_db() {
   # O bind mount de arquivo cria um stub vazio (root) em apps/api/scripts; remover se vazio.
   local nome stub
-  for nome in app-privileges progress-model admin-privileges admin-functions auth-events-reason; do
+  for nome in app-privileges progress-model admin-privileges admin-functions auth-events-reason account-activity; do
     stub="$RAIZ/apps/api/scripts/$nome.mjs"
     if [ -e "$stub" ] && [ ! -s "$stub" ]; then rm -f "$stub" 2>/dev/null || true; fi
   done
@@ -274,13 +274,20 @@ db_auth_reason() { # V023: usa cifrai_app e cifrai_mig (senha efemera do projeto
     -v "./db/tests/auth-events-reason.mjs:/repo/apps/api/scripts/auth-events-reason.mjs:ro" \
     api node scripts/auth-events-reason.mjs
 }
+db_account_activity() { # V025: leitura LGPD do proprio historico (cifrai_app + cifrai_mig efemeros)
+  dbcompose run --rm --no-deps \
+    -e PGHOST=postgres -e PGPORT=5432 -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" -e PG_MIG_PASSWORD="$DB_MIG_PW" \
+    -v "./db/tests/account-activity.mjs:/repo/apps/api/scripts/account-activity.mjs:ro" \
+    api node scripts/account-activity.mjs
+}
 db_integracao() {
   # progress-reset/account-deletion/admin(-reads/-actions/-ops).integration.test.ts chamam bo_* (F1-26.3/.5/.6): precisam das senhas efemeras do dono do schema e do back-office
   dbcompose run --rm --no-deps -e RUN_DB_TESTS=1 \
     -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" -e PG_SCHEDULER_PASSWORD="$DB_SCHEDULER_PW" \
     api pnpm exec vitest run src/routes/auth.integration.test.ts src/routes/progress.integration.test.ts \
     src/routes/progress-reset.integration.test.ts src/routes/activity.integration.test.ts \
-    src/routes/account-deletion.integration.test.ts src/routes/admin.integration.test.ts \
+    src/routes/account-deletion.integration.test.ts src/routes/account-export.integration.test.ts \
+    src/routes/admin.integration.test.ts \
     src/routes/admin-reads.integration.test.ts src/routes/admin-actions.integration.test.ts \
     src/cli/admin-ops.integration.test.ts
 }
@@ -342,6 +349,7 @@ if [ "$COM_DB" -eq 1 ] && [ "$FALHOU" -eq 0 ]; then
     [ "$FALHOU" -ne 0 ] || etapa "db admin-functions" db_admin_funcoes
     [ "$FALHOU" -ne 0 ] || etapa "db progress-model" db_progresso
     [ "$FALHOU" -ne 0 ] || etapa "db auth-events-reason" db_auth_reason
+    [ "$FALHOU" -ne 0 ] || etapa "db account-activity" db_account_activity
     [ "$FALHOU" -ne 0 ] || etapa "db integracao da API" db_integracao
     derrubar_db
   else

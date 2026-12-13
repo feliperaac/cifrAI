@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-ARG NODE_IMAGE=node:24.11.1-alpine3.22
-ARG CADDY_IMAGE=caddy:2.10.2-alpine
+ARG NODE_IMAGE=node:24.11.1-alpine3.22@sha256:2867d550cf9d8bb50059a0fff528741f11a84d985c732e60e19e8e75c7239c43
+ARG CADDY_IMAGE=caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
 
 FROM ${NODE_IMAGE} AS base
 ENV PNPM_HOME=/pnpm CI=true

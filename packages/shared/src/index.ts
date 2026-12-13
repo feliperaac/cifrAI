@@ -13,3 +13,4 @@ export * from './derive.js';
 export * from './sync.js';
 export * from './sm2.js';
 export * from './review-cards.js';
+export * from './account.js';

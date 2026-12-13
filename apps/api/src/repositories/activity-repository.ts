@@ -19,8 +19,9 @@ export function createPostgresActivityLog(db: Database): ActivityLog {
     recordSyncBatch: (b) =>
       db.withConnection(async (conn) => {
         await conn.query(
-          `INSERT INTO sync_batches (user_id, device_id, accepted, duplicate, rejected, reject_codes, ip, user_agent)
-           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::inet, $8)`,
+          `INSERT INTO sync_batches (user_id, device_id, accepted, duplicate, rejected, reject_codes, ip, user_agent,
+                                  duration_ms, progress_epoch)
+           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::inet, $8, $9::integer, $10::integer)`,
           [
             b.userId,
             b.deviceId,
@@ -30,6 +31,8 @@ export function createPostgresActivityLog(db: Database): ActivityLog {
             JSON.stringify(b.rejectCodes),
             b.ip,
             b.userAgent,
+            b.durationMs ?? null,
+            b.progressEpoch ?? null,
           ],
         );
       }),

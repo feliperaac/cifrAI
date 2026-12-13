@@ -69,6 +69,7 @@ export function progressRoutes(app: FastifyInstance, opts: ProgressRoutesOptions
       const body = SyncRequestSchema.parse(req.body);
       const startedAt = performance.now();
       const { response, stats } = await progress.sync(req.authUser, body);
+      const durationMs = Math.round(performance.now() - startedAt);
       const rejectCodes = Object.fromEntries(
         Object.entries(stats.codes).filter(([code]) => REJECT_CODES.has(code)),
       );
@@ -80,15 +81,16 @@ export function progressRoutes(app: FastifyInstance, opts: ProgressRoutesOptions
         duplicate: stats.duplicate,
         rejected: stats.rejected,
         rejectCodes,
+        durationMs,
+        progressEpoch: response.state.progressEpoch,
         ...originOf(req),
       });
-      // sync_batches nao tem colunas de duracao nem de epoca (V012): ficam so no log de aplicacao.
       req.log.info(
         {
           userId: req.authUser.id,
           ...stats,
           progressEpoch: response.state.progressEpoch,
-          durationMs: Math.round(performance.now() - startedAt),
+          durationMs,
         },
         'sync',
       );

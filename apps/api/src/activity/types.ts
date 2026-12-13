@@ -5,11 +5,18 @@ import type { ClientKind } from '../auth/types.js';
  * exclusao sao gravados pelas funcoes bo_*). Nunca carregam senha, token nem e-mail.
  */
 export type AuthEventType =
-  'register' | 'login_ok' | 'login_failed' | 'google_login' | 'google_signup' | 'logout';
+  | 'register'
+  | 'login_ok'
+  | 'login_failed'
+  | 'google_login'
+  | 'google_signup'
+  | 'logout'
+  | 'deletion_requested'
+  | 'deletion_cancelled';
 
-/** Motivos de `login_failed` (`ck_user_auth_events_reason`). Conta em exclusao tambem vira `account_disabled`. */
+/** Motivos de `login_failed` (`ck_user_auth_events_reason`, V017): conta em exclusao agendada usa `pending_deletion`. */
 export type AuthEventReason =
-  'bad_password' | 'unknown_email' | 'rate_limited' | 'account_disabled';
+  'bad_password' | 'unknown_email' | 'rate_limited' | 'account_disabled' | 'pending_deletion';
 
 /** Origem da requisicao ja saneada: IP valido ou null, UA sem controle e com no maximo 200 caracteres. */
 export interface RequestOrigin {
@@ -35,6 +42,9 @@ export interface SyncBatchInput extends RequestOrigin {
   rejected: number;
   /** Contagem por codigo de REJEICAO (nunca payload, ids de evento nem datas do aluno). */
   rejectCodes: Record<string, number>;
+  /** Duracao do processamento do lote (ms) e epoca do progresso no fim do sync (V017); null = desconhecido. */
+  durationMs?: number | null;
+  progressEpoch?: number | null;
 }
 
 /**

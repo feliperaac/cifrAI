@@ -118,9 +118,12 @@ describe.skipIf(!enabled)(
             rejected: number;
             reject_codes: string;
             ip: string | null;
+            duration_ms: number | null;
+            progress_epoch: number | null;
             raw: string;
           }>(
             `SELECT b.user_id, b.device_id, b.accepted, b.duplicate, b.rejected, b.reject_codes, host(b.ip) AS ip,
+                  b.duration_ms, b.progress_epoch,
                   row_to_json(b)::text AS raw
              FROM sync_batches b WHERE b.user_agent = $1 ORDER BY b.id`,
             [ua],
@@ -215,6 +218,8 @@ describe.skipIf(!enabled)(
         rejected: 1,
         ip: IP,
       });
+      expect(rows[0]!.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(rows[0]!.progress_epoch).toBe(0);
       expect(JSON.parse(rows[0]!.reject_codes)).toEqual({ UNSUPPORTED_EVENT_TYPE: 1 });
       expect(rows[1]).toMatchObject({ accepted: 0, duplicate: 1, rejected: 0 });
       expect(JSON.parse(rows[1]!.reject_codes)).toEqual({});
@@ -325,7 +330,7 @@ describe.skipIf(!enabled)(
         expect(events.map((e) => [e.event_type, e.reason])).toEqual([
           ['register', null],
           ['login_ok', null],
-          ['login_failed', 'account_disabled'],
+          ['login_failed', kind === 'pending' ? 'pending_deletion' : 'account_disabled'],
           ['login_failed', 'bad_password'],
         ]);
 

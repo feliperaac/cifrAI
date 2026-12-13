@@ -50,3 +50,5 @@
 - [x] F1-26.4 `backend-api` Gravar `user_auth_events` e `sync_batches`; `ACCOUNT_DISABLED` e `ACCOUNT_PENDING_DELETION` no login, `me` e guard. Aceite: evento em cada caso sem PII, falha do registro não derruba o login (fail-open), 403 em login/me/guard sem revelar com senha errada, `sync_batches` sem payload (VL-0066)
 - [x] F1-26.4b `postgres-db` Migração V017 (pedida na F1-26.4, VL-0066): `sync_batches` com duração e época do progresso; `user_auth_events.reason` com valor para exclusão pendente (hoje usa `account_disabled`). Não editar V001..V016 (VL-0068)
 - [x] F2-00 `frontend-ui` + `backend-api` Carregador de conteúdo real: web serve `packages/content/units` por bundle estático (um chunk por unidade, u00 4,97 KB gzip); fixtures u97..u99 só com `VITE_DEV_FIXTURES=1` em DEV; API aceita `CONTENT_EXTRA_DIRS` só em dev; `CONTENT_DIR: dev-units` removido do `compose.dev.yaml` (VL-0069)
+
+- [x] F1-26.5 `backend-api` (= F1-27, lado API) `POST`/`DELETE /v1/account/deletion` com reautenticação, confirmação `EXCLUIR` e janela de 7 dias (opção de excluir na hora) (VL-0070)

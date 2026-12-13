@@ -187,7 +187,7 @@ describe('AuthService: conta desativada e em exclusao', () => {
       statusCode: 403,
       code: 'ACCOUNT_PENDING_DELETION',
     });
-    expect(s.authEvents[0]).toMatchObject({ type: 'login_failed', reason: 'account_disabled' });
+    expect(s.authEvents[0]).toMatchObject({ type: 'login_failed', reason: 'pending_deletion' });
   });
 
   it('senha ERRADA em conta desativada ou em exclusao e indistinguivel de conta normal', async () => {
@@ -295,7 +295,7 @@ describe('AuthService (Google): user_auth_events e conta bloqueada', () => {
     await expect(googleLogin(s)).rejects.toMatchObject({ code: 'ACCOUNT_PENDING_DELETION' });
     expect(s.authEvents.map((e) => [e.type, e.reason])).toEqual([
       ['login_failed', 'account_disabled'],
-      ['login_failed', 'account_disabled'],
+      ['login_failed', 'pending_deletion'],
     ]);
   });
 });

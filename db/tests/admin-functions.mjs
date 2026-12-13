@@ -465,7 +465,7 @@ try {
   const u1 = await mkUser('u1');
   created.users.push(u1);
   const evs1 = await mkProgress(u1, 3, 120);
-  const sess1a = await mkSession(u1);
+  await mkSession(u1);
   await mkSession(u1);
   const activeSessions = (id) =>
     num(mig, 'SELECT count(*) AS n FROM sessions WHERE user_id = $1 AND revoked_at IS NULL', [id]);

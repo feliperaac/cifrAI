@@ -4,6 +4,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import { AccountService } from './account/service.js';
 import { createSafeActivityLog } from './activity/safe.js';
 import type { ActivityLog } from './activity/types.js';
 import { registerCredentials } from './auth/csrf.js';
@@ -21,8 +22,15 @@ import { registerNulGuard } from './nul-guard.js';
 import { ProgressService } from './progress/service.js';
 import type { ProgressStore } from './progress/types.js';
 import { createPostgresActivityLog } from './repositories/activity-repository.js';
+import { createPostgresAccountStore } from './repositories/account-repository.js';
 import { createPostgresAuthStore } from './repositories/auth-repository.js';
 import { createPostgresProgressStore } from './repositories/progress-repository.js';
+import {
+  DEFAULT_ACCOUNT_LIMITS,
+  DELETION_REQUEST_PER_USER,
+  accountRoutes,
+  type AccountLimits,
+} from './routes/account.js';
 import { DEFAULT_AUTH_LIMITS, authRoutes, type AuthLimits } from './routes/auth.js';
 import { progressRoutes } from './routes/progress.js';
 
@@ -36,6 +44,9 @@ export interface BuildAppOptions {
   /** Injeta um servico de autenticacao pronto (testes de rota sem banco). */
   authService?: AuthService;
   authLimits?: AuthLimits;
+  accountLimits?: AccountLimits;
+  /** Injeta o AccountService (testes sem banco). */
+  accountService?: AccountService;
   /** Substitui o verificador de ID token do Google (testes sem rede). Exige `config.googleClientId`. */
   googleVerifier?: GoogleVerifier;
   /** Catalogo de conteudo (padrao: vazio; o server.ts carrega de packages/content). */
@@ -107,7 +118,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       if (err.retryAfterSeconds !== undefined) {
         void reply.header('retry-after', String(err.retryAfterSeconds));
       }
-      return reply.status(err.statusCode).send(errorBody(err.code, err.message));
+      return reply.status(err.statusCode).send(errorBody(err.code, err.message, err.details));
     }
     const dbErr = mapDatabaseError(err);
     if (dbErr) {
@@ -176,6 +187,20 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     });
 
     const guard = registerUserGuard(v1, auth);
+    const account =
+      opts.accountService ??
+      new AccountService({
+        auth: createPostgresAuthStore(db),
+        store: createPostgresAccountStore(db),
+        hasher: createArgon2Hasher(),
+        googleVerifier,
+        activity,
+      });
+    accountRoutes(v1, {
+      account,
+      limits: opts.accountLimits ?? DEFAULT_ACCOUNT_LIMITS,
+      requestGuard: guard(DELETION_REQUEST_PER_USER),
+    });
     progressRoutes(v1, {
       progress,
       catalog,

@@ -1,0 +1,112 @@
+import { createHash } from 'node:crypto';
+import {
+  DeletionCancelRequestSchema,
+  DeletionCancelledResponseSchema,
+  DeletionRequestSchema,
+  DeletionScheduledResponseSchema,
+} from '@cifrai/shared';
+import type { FastifyInstance } from 'fastify';
+import { originOf } from '../activity/origin.js';
+import type { AccountService } from '../account/service.js';
+import { AttemptLimiter } from '../auth/attempt-limiter.js';
+import type { UserHook } from '../auth/guard.js';
+import { clearSessionCookie } from './auth.js';
+import { AppError } from '../errors.js';
+
+export interface AccountLimits {
+  /** `POST /v1/account/deletion`, por IP. O limite por usuario (5/h, ADR-0007) fica na guarda. */
+  requestPerIp: { max: number; windowMs: number };
+  /** `DELETE /v1/account/deletion`, por IP. */
+  cancelPerIp: { max: number; windowMs: number };
+  /** Falhas de prova por e-mail no cancelamento (so tentativas erradas contam). */
+  cancelFailuresPerEmail: { max: number; windowMs: number };
+}
+
+export const DEFAULT_ACCOUNT_LIMITS: AccountLimits = {
+  requestPerIp: { max: 10, windowMs: 60 * 60 * 1000 },
+  cancelPerIp: { max: 20, windowMs: 15 * 60 * 1000 },
+  cancelFailuresPerEmail: { max: 8, windowMs: 15 * 60 * 1000 },
+};
+
+/** Limite por usuario do pedido de exclusao (ADR-0007: 5/hora); usado pelo app.ts ao criar a guarda. */
+export const DELETION_REQUEST_PER_USER = { max: 5, windowMs: 60 * 60 * 1000 };
+
+export interface AccountRoutesOptions {
+  account: AccountService;
+  limits: AccountLimits;
+  /** Guarda de sessao com o limite por usuario, para `preParsing` do POST. */
+  requestGuard: UserHook;
+}
+
+const emailKey = (email: string) => createHash('sha256').update(email).digest('hex');
+const rateLimitConfig = (l: { max: number; windowMs: number }) => ({
+  rateLimit: { max: l.max, timeWindow: l.windowMs },
+});
+
+/** Registrar DENTRO do escopo `/v1` do app.ts (credencial + checagem de origem). */
+export function accountRoutes(app: FastifyInstance, opts: AccountRoutesOptions): void {
+  const { account, limits } = opts;
+  const failuresPerEmail = new AttemptLimiter(limits.cancelFailuresPerEmail);
+
+  app.post(
+    '/v1/account/deletion',
+    { config: rateLimitConfig(limits.requestPerIp), preParsing: [opts.requestGuard] },
+    async (req, reply) => {
+      const body = DeletionRequestSchema.parse(req.body);
+      const kind = req.credential.via === 'bearer' ? 'native' : 'web';
+      try {
+        const out = await account.requestDeletion(req.authUser, body, originOf(req), kind);
+        req.log.info(
+          { userId: req.authUser.id, immediate: out.immediate },
+          'account.deletion.scheduled',
+        );
+        // Sessoes revogadas: o cookie do navegador nao serve mais.
+        if (req.credential.via === 'cookie') clearSessionCookie(reply);
+        return DeletionScheduledResponseSchema.parse({
+          status: 'scheduled',
+          scheduledFor: out.scheduledFor.toISOString(),
+          immediate: out.immediate,
+        });
+      } catch (err) {
+        if (err instanceof AppError) {
+          req.log.warn({ code: err.code, userId: req.authUser.id }, 'account.deletion.failed');
+        }
+        throw err;
+      }
+    },
+  );
+
+  app.delete(
+    '/v1/account/deletion',
+    { config: rateLimitConfig(limits.cancelPerIp) },
+    async (req, reply) => {
+      const body = DeletionCancelRequestSchema.parse(req.body);
+      const key = body.email ? emailKey(body.email) : null;
+      if (key) {
+        const slot = failuresPerEmail.take(key);
+        if (!slot.allowed) {
+          void reply.header('retry-after', String(slot.retryAfterSec));
+          throw new AppError(
+            429,
+            'RATE_LIMITED',
+            'Muitas tentativas. Aguarde um pouco e tente de novo.',
+          );
+        }
+      }
+      const kind = req.credential.via === 'bearer' ? 'native' : 'web';
+      try {
+        await account.cancelDeletion(body, originOf(req), kind);
+        if (key) failuresPerEmail.refund(key);
+        req.log.info('account.deletion.cancelled');
+        return DeletionCancelledResponseSchema.parse({ status: 'cancelled' });
+      } catch (err) {
+        if (!(err instanceof AppError && err.code === 'INVALID_CREDENTIALS') && key) {
+          failuresPerEmail.refund(key);
+        }
+        if (err instanceof AppError)
+          req.log.warn({ code: err.code }, 'account.deletion.cancel.failed');
+        throw err;
+      }
+    },
+  );
+}

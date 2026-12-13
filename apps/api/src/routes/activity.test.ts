@@ -286,6 +286,8 @@ describe('sync_batches pelas rotas', () => {
 
     expect(s.syncBatches).toHaveLength(2);
     expect(s.syncBatches[0]).toEqual({
+      durationMs: expect.any(Number),
+      progressEpoch: 0,
       userId: u.id,
       deviceId,
       accepted: 1,

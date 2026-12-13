@@ -1,10 +1,12 @@
 import { AppError } from '../errors.js';
+import type { AccountStore } from '../account/types.js';
 import type { AuthStore, NewSession, NewUser, SessionRecord, UserRecord } from '../auth/types.js';
 
 /** Fake em memoria do AuthStore, so para testes de unidade e de contrato das rotas. */
 export function createMemoryAuthStore() {
   const users = new Map<string, UserRecord>();
   const sessions = new Map<string, SessionRecord & { tokenHash: string }>();
+  const deletionMeta = new Map<string, { requestedAt: Date; source: 'self' | 'admin' }>();
 
   const store: AuthStore = {
     async createUserWithSession(user: NewUser, session: NewSession) {
@@ -51,7 +53,36 @@ export function createMemoryAuthStore() {
       if (s && !s.revokedAt) s.revokedAt = at;
     },
   };
-  return { store, users, sessions };
+  const account: AccountStore = {
+    async scheduleDeletion(userId, now, scheduledFor) {
+      const u = users.get(userId);
+      if (!u) return null;
+      if (u.deletionScheduledFor) {
+        return { scheduledFor: u.deletionScheduledFor, alreadyScheduled: true };
+      }
+      deletionMeta.set(userId, {
+        requestedAt: now,
+        source: 'self',
+      });
+      u.disabledAt = u.disabledAt ?? now;
+      u.deletionScheduledFor = scheduledFor;
+      for (const s of sessions.values()) if (s.userId === userId && !s.revokedAt) s.revokedAt = now;
+      return { scheduledFor, alreadyScheduled: false };
+    },
+    async cancelDeletion(userId, now) {
+      const u = users.get(userId);
+      if (!u?.deletionScheduledFor) return 'not_pending';
+      const meta = deletionMeta.get(userId);
+      if (meta?.source !== 'self' || u.deletionScheduledFor.getTime() <= now.getTime()) {
+        return 'not_cancellable';
+      }
+      if (u.disabledAt?.getTime() === meta.requestedAt.getTime()) u.disabledAt = null;
+      u.deletionScheduledFor = null;
+      deletionMeta.delete(userId);
+      return 'cancelled';
+    },
+  };
+  return { store, account, users, sessions };
 }
 
 const toSession = (s: NewSession) => ({

@@ -89,6 +89,8 @@ export function assertAccountActive(
       403,
       'ACCOUNT_PENDING_DELETION',
       'Esta conta esta com a exclusao agendada. Nao e possivel entrar agora.',
+      undefined,
+      { scheduledFor: user.deletionScheduledFor.toISOString() },
     );
   }
   if (user.disabledAt) {
@@ -276,7 +278,13 @@ export class AuthService {
     try {
       assertAccountActive(user);
     } catch (err) {
-      await this.record(origin, 'login_failed', user.id, kind, 'account_disabled');
+      await this.record(
+        origin,
+        'login_failed',
+        user.id,
+        kind,
+        user.deletionScheduledFor ? 'pending_deletion' : 'account_disabled',
+      );
       throw err;
     }
   }

@@ -5,6 +5,8 @@ export class AppError extends Error {
     message: string,
     /** Se definido, a resposta leva `Retry-After` (segundos). */
     public readonly retryAfterSeconds?: number,
+    /** Dados extras de codigo especifico (ex.: `scheduledFor` em ACCOUNT_PENDING_DELETION); nunca dado de terceiros. */
+    public readonly details?: Record<string, string | number | boolean>,
   ) {
     super(message);
     this.name = 'AppError';
@@ -12,11 +14,15 @@ export class AppError extends Error {
 }
 
 export interface ErrorBody {
-  error: { code: string; message: string };
+  error: { code: string; message: string; details?: Record<string, string | number | boolean> };
 }
 
-export const errorBody = (code: string, message: string): ErrorBody => ({
-  error: { code, message },
+export const errorBody = (
+  code: string,
+  message: string,
+  details?: Record<string, string | number | boolean>,
+): ErrorBody => ({
+  error: { code, message, ...(details ? { details } : {}) },
 });
 
 const CODE_BY_STATUS: Record<number, string> = {

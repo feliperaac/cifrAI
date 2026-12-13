@@ -29,6 +29,10 @@ ALTER ROLE cifrai_backoffice_ops SET timezone = 'UTC';
 ALTER ROLE cifrai_backoffice_ops SET statement_timeout = '30s';
 ALTER ROLE cifrai_backoffice_ops SET lock_timeout = '5s';
 ALTER ROLE cifrai_backoffice_ops SET idle_in_transaction_session_timeout = '30s';
+-- N8: a chave HMAC trafega como parametro; nenhum log de statement/parametro para este papel (superuser pode sobrepor, ver runbook).
+ALTER ROLE cifrai_backoffice_ops SET log_statement = 'none';
+ALTER ROLE cifrai_backoffice_ops SET log_parameter_max_length = 0;
+ALTER ROLE cifrai_backoffice_ops SET log_min_duration_statement = -1;
 SQL
 "${COMPOSE[@]}" exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U cifrai_admin -d cifrai <infra/postgres/init/lib/backoffice-ops-grants.sql
 echo "ok: cifrai_backoffice_ops configurado"

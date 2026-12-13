@@ -15,7 +15,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       PG_MIG_PASSWORD: ${PG_MIG_PASSWORD:-}
       PG_APP_PASSWORD: ${PG_APP_PASSWORD:-}
+      # I7: este env expoe a senha do backoffice ao container postgres (so o init a usa). Para nao expor, deixe-a FORA do .env,
+      # exporte-a so no shell da VM e rode infra/scripts/add-backoffice-role.sh (docs/runbooks/papel-backoffice.md).
       PG_BACKOFFICE_PASSWORD: ${PG_BACKOFFICE_PASSWORD:-}
+      # cifrai_scheduler e cifrai_backoffice_ops NAO entram aqui: criados por infra/scripts/add-backoffice-{scheduler,ops}-role.sh.
       # production: o init recusa senhas CHANGE_ME*/dev_* (ver infra/postgres/init/01-roles.sh)
       INIT_ENV: ${INIT_ENV:-}
       POSTGRES_INITDB_ARGS: '--locale-provider=builtin --builtin-locale=C.UTF-8 --encoding=UTF8'
@@ -64,12 +67,14 @@ services:
       ADMIN_ORIGIN: ${ADMIN_ORIGIN:-}
       ADMIN_SESSION_SECRET: ${ADMIN_ENABLED:+${ADMIN_SESSION_SECRET:-}}
       ADMIN_TOTP_KEY: ${ADMIN_ENABLED:+${ADMIN_TOTP_KEY:-}}
-      # Agendador de exclusao/purga (A1): NAO depende do admin. Em producao e obrigatorio ter PG_BACKOFFICE_PASSWORD e
-      # DELETION_HMAC_KEY(+_VERSION) abaixo mesmo com ADMIN_ENABLED vazio, senao a API recusa subir (so o papel
-      # cifrai_backoffice; as funcoes so-CLI sao do cifrai_backoffice_ops, cuja senha NUNCA entra aqui).
+      # Agendador de exclusao/purga (A1/N1): NAO depende do admin. Em producao e obrigatorio ter PG_SCHEDULER_PASSWORD (papel
+      # cifrai_scheduler, so EXECUTE em 3 funcoes) e DELETION_HMAC_KEY(+_VERSION) abaixo mesmo com ADMIN_ENABLED vazio, senao a API
+      # recusa subir. A senha do cifrai_backoffice (HTTP do admin) so entra com ADMIN_ENABLED preenchido; a do
+      # cifrai_backoffice_ops (CLI) NUNCA entra aqui.
       DELETION_HMAC_KEY: ${DELETION_HMAC_KEY:-}
       DELETION_HMAC_KEY_VERSION: ${DELETION_HMAC_KEY_VERSION:-1}
-      PG_BACKOFFICE_PASSWORD: ${PG_BACKOFFICE_PASSWORD:-}
+      PG_BACKOFFICE_PASSWORD: ${ADMIN_ENABLED:+${PG_BACKOFFICE_PASSWORD:-}}
+      PG_SCHEDULER_PASSWORD: ${PG_SCHEDULER_PASSWORD:-}
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
       # Agendador in-process (UMA replica). Vazio = LIGADO em producao (NODE_ENV ausente vale producao), desligado em dev/test.

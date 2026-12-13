@@ -21,9 +21,9 @@ Complementa `admin-bootstrap.md` (criar admin, CLI) e `deploy.md`. O admin é o 
 
 ## 3. Ordem de deploy (primeira ativação)
 1. Backup (o `deploy.sh prod` já faz) e `docker compose ... config` sem erro com o `.env` de prod.
-2. `.env` (chmod 600): `ADMIN_ENABLED=1`, `ADMIN_ORIGIN=https://<ADMIN_HOST>`, `ADMIN_HOST`, `ADMIN_SESSION_SECRET`, `ADMIN_TOTP_KEY`, `DELETION_HMAC_KEY`, `DELETION_HMAC_KEY_VERSION`, `PG_BACKOFFICE_PASSWORD`, `CF_ACCESS_*`; opcional `SCHEDULER_ENABLED=1` (uma réplica). Geradores em `.env.example`. **Não** definir `ADMIN_DEV_INSECURE_COOKIE`.
-3. Papéis `cifrai_backoffice` e `cifrai_backoffice_ops` e migrações V012+ (`papel-backoffice.md`; `deploy.sh` roda o `migrate`). Ordem com a V021: criar o ops antes (`infra/scripts/add-backoffice-ops-role.sh`) ou rodá-lo logo depois de migrar; `PG_BACKOFFICE_OPS_PASSWORD` fica só no shell da VM, nunca no `.env` do `api`. Com `ADMIN_ENABLED` vazio o compose já omite `ADMIN_SESSION_SECRET`/`ADMIN_TOTP_KEY` do `api`.
-   **Exclusão de conta (A1), mesmo sem admin:** em produção o agendador liga sozinho (`SCHEDULER_ENABLED` vazio) e exige `PG_BACKOFFICE_PASSWORD`, `DELETION_HMAC_KEY` e `DELETION_HMAC_KEY_VERSION` no `.env`; sem eles a API não sobe. Desligar só com `SCHEDULER_ENABLED=0` + `DELETION_EXECUTOR_EXTERNAL=1`.
+2. `.env` (chmod 600): `ADMIN_ENABLED=1`, `ADMIN_ORIGIN=https://<ADMIN_HOST>`, `ADMIN_HOST`, `ADMIN_SESSION_SECRET`, `ADMIN_TOTP_KEY`, `DELETION_HMAC_KEY`, `DELETION_HMAC_KEY_VERSION`, `PG_BACKOFFICE_PASSWORD`, `PG_SCHEDULER_PASSWORD`, `CF_ACCESS_*`; opcional `SCHEDULER_ENABLED=1` (uma réplica). Geradores em `.env.example`. **Não** definir `ADMIN_DEV_INSECURE_COOKIE`.
+3. Papéis `cifrai_backoffice`, `cifrai_backoffice_ops` e `cifrai_scheduler` e migrações V012+ (`papel-backoffice.md`; `deploy.sh` roda o `migrate`). Ordem com V021/V022: criar ops e scheduler ANTES do `migrate` (`infra/scripts/add-backoffice-ops-role.sh`, `add-backoffice-scheduler-role.sh`) ou rodar os dois logo depois de migrar (concedem por nome); backup antes de migrar; `PG_BACKOFFICE_OPS_PASSWORD` fica só no shell da VM, nunca no `.env` do `api`. Com `ADMIN_ENABLED` vazio o compose já omite `ADMIN_SESSION_SECRET`/`ADMIN_TOTP_KEY` do `api`.
+   **Exclusão de conta (A1), mesmo sem admin:** em produção o agendador liga sozinho (`SCHEDULER_ENABLED` vazio) e exige `PG_SCHEDULER_PASSWORD` (papel `cifrai_scheduler`, N1; a senha do `cifrai_backoffice` só entra no `api` com `ADMIN_ENABLED`), `DELETION_HMAC_KEY` e `DELETION_HMAC_KEY_VERSION` no `.env`; sem eles a API não sobe. Desligar só com `SCHEDULER_ENABLED=0` + `DELETION_EXECUTOR_EXTERNAL=1`.
 4. Política Cloudflare Access criada **antes** de abrir o DNS/túnel do hostname do admin.
 5. `infra/scripts/deploy.sh prod git-<sha>`; smoke: `https://<app>/admin/` = 404; `https://<admin>/admin-api/health` direto no Caddy sem cabeçalho = 403; pelo Access, 200.
 6. Criar o 1º admin (`admin-bootstrap.md`), `verify-audit`, login com TOTP.
@@ -35,12 +35,12 @@ Rollback: `rollback.sh prod` (migrações compatíveis). Desligar o admin sem re
 | `ADMIN_SESSION_SECRET` | Troca derruba todas as sessões admin (novo login). Trocar no `.env`, `up -d api`. |
 | `ADMIN_TOTP_KEY` | **Não rotacionar sem plano:** os TOTP cifrados deixam de abrir; recuperar com `reset-totp` por admin. |
 | `DELETION_HMAC_KEY` | Nunca sobrescrever: subir `DELETION_HMAC_KEY_VERSION`, manter a antiga como `DELETION_HMAC_KEY_V<n>` (o `reapply-deletions` usa as versões do ledger). Perder a chave = não reaplicar exclusões após restore. Hoje o compose repassa só `DELETION_HMAC_KEY_V1`; para outras versões, acrescentar a variável ao `compose.yaml`. |
-| `PG_BACKOFFICE_PASSWORD` | `troca-senha-papeis.md`, depois `.env` e reinício da API. |
+| `PG_BACKOFFICE_PASSWORD`, `PG_SCHEDULER_PASSWORD` | `troca-senha-papeis.md` (ou reexecutar `add-backoffice-scheduler-role.sh`), depois `.env` e reinício da API. |
 | `CF_ACCESS_AUD` | Ver seção 2, item 6. |
 Qualquer suspeita de vazamento do `.env`: rotacionar tudo acima, `reset-totp` de todos os admins, revisar a auditoria (`verify-audit`).
 
 ## 5. Backup e restore com verificação
-Backup: `backup.sh` grava `cifrai-<UTC>.dump(.age)` e `cifrai-<UTC>.dump.audit-anchor` (`chain_seq`, `row_hash` do último elo; lido antes do dump). Envie ambos para fora da VM (`BACKUP_ANCHOR_FILE`); com `INIT_ENV=production` o `backup.sh` falha se não houver `BACKUP_UPLOAD_CMD` ou se ele não citar `BACKUP_ANCHOR_FILE` (exceção explícita: `BACKUP_REQUIRE_OFFSITE=0`). Prefira destino WORM/versionado (B6). Não rodar backup em prod fora da rotina sem necessidade.
+Backup: `backup.sh` grava `cifrai-<UTC>.dump(.age)` e `cifrai-<UTC>.dump.audit-anchor` (`chain_seq`, `row_hash` do último elo; lido antes do dump). Envie ambos para fora da VM (`BACKUP_ANCHOR_FILE`); o `backup.sh` falha por padrão (sem depender de `INIT_ENV`) se não houver `BACKUP_UPLOAD_CMD` ou se ele não citar `BACKUP_ANCHOR_FILE` (exceção explícita: `BACKUP_REQUIRE_OFFSITE=0`). Prefira destino WORM/versionado (B6). Não rodar backup em prod fora da rotina sem necessidade.
 
 Restore (após `restore.sh`, **antes** de a API voltar a atender e de reabrir o hostname do admin):
 ```

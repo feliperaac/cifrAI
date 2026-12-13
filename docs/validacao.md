@@ -7,7 +7,7 @@ O CI (`.github/workflows/ci.yml`, seção "CI" abaixo) chama o mesmo script, sem
 
 ```
 pnpm validate            # rápido: qualidade + builds (sem subir stack, sem banco)
-pnpm validate --stack    # + sobe o stack em 8088/8443, confere saúde e endpoints, derruba no fim
+pnpm validate --stack    # + sobe um stack ISOLADO (projeto cifrai-stacktest, portas livres aleatórias), confere saúde e endpoints, derruba só ele no fim
 pnpm validate --db       # + Postgres efêmero: Flyway, privilégios do cifrai_app, modelo de progresso e integração da API
 pnpm validate --stack --db
 ```
@@ -30,12 +30,13 @@ Código de saída: `0` tudo ok; `1` alguma etapa falhou (o resumo diz qual); `2`
 | db app-privileges             | `cifrai_app` faz DML, constraints valem e DDL é negado (`42501`); tudo com rollback           |
 | db integracao da API          | `auth.integration.test.ts` e `progress.integration.test.ts`: register/login/me/logout, cookie, CSRF, rate limit, efeitos no banco e sync idempotente contra o Postgres efêmero (`RUN_DB_TESTS=1`); descartado com o banco |
 | db progress-model             | Modelo de progresso: privilégios mínimos, cascade, constraints, lote `unnest + ON CONFLICT`; tudo com rollback |
+| db auth-events-reason         | V023: `user_auth_events.reason` aceita `deletion_not_pending` e recusa motivos inválidos; tudo com rollback |
 
 ## Comportamentos importantes
 
 - Docker ou `.env` ausentes: as etapas dependentes aparecem como `PULADO` com o motivo, e o resultado final avisa
   "OK, mas com etapas PULADAS" (não é validação completa). O script só confere se o `.env` existe; nunca lê nem imprime valores.
-- `--stack` sempre derruba o stack ao sair (trap), inclusive em falha ou Ctrl+C. O stack usa `compose.dev.yaml`
+- `--stack` sobe um stack ISOLADO (projeto `cifrai-stacktest`, `compose.dev.yaml` + `infra/compose.stacktest.yaml`, sub-rede 172.31.247.0/24, portas HTTP/HTTPS livres sorteadas em 20000-39999, senhas e `SESSION_SECRET` aleatórios, volumes próprios) e sempre derruba só ele ao sair (`down -v`, trap), inclusive em falha ou Ctrl+C; não toca no stack dev nem em 80/443/8088/8443. Usa `compose.dev.yaml`
   (ainda não existe `compose.prod.yaml`).
 - Currículo na imagem prod: o estágio `prod` do `api.Dockerfile` copia `packages/content/units` para `/app/content/units`
   (root, somente leitura para `node`) e define `CONTENT_DIR`; a API recusa subir sem o diretório. `compose.dev.yaml` aponta

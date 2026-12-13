@@ -64,7 +64,7 @@ ORIGEM="$(digest cifrai)"
 echo "$ORIGEM" | sed 's/^/    /'
 
 echo "==> backup em claro"
-BKP="$(BACKUP_AGE_RECIPIENT='' BACKUP_REQUIRE_ENCRYPTION=0 infra/scripts/backup.sh 2>"$TMP/b.err" | tail -1)" || { cat "$TMP/b.err"; falha "backup.sh em claro"; }
+BKP="$(BACKUP_AGE_RECIPIENT='' BACKUP_REQUIRE_ENCRYPTION=0 BACKUP_REQUIRE_OFFSITE=0 infra/scripts/backup.sh 2>"$TMP/b.err" | tail -1)" || { cat "$TMP/b.err"; falha "backup.sh em claro"; }
 cat "$TMP/b.err" | sed 's/^/    /'
 [ -f "$BKP" ] && ok "backup gerado: $(basename "$BKP")" || falha "backup nao gerado"
 [ "$(stat -c %a "$BACKUP_DIR")" = 700 ] && [ "$(stat -c %a "$BKP")" = 600 ] && ok "permissoes 700/600" || falha "permissoes"
@@ -101,7 +101,7 @@ if command -v age >/dev/null 2>&1; then
   age-keygen -o "$TMP/id.txt" >/dev/null 2>&1
   export BACKUP_AGE_IDENTITY="$TMP/id.txt"
   PUB="$(age-keygen -y "$TMP/id.txt")"
-  BKP_AGE="$(BACKUP_AGE_RECIPIENT="$PUB" BACKUP_REQUIRE_ENCRYPTION=1 infra/scripts/backup.sh 2>/dev/null | tail -1)"
+  BKP_AGE="$(BACKUP_AGE_RECIPIENT="$PUB" BACKUP_REQUIRE_ENCRYPTION=1 BACKUP_REQUIRE_OFFSITE=0 infra/scripts/backup.sh 2>/dev/null | tail -1)"
   case "$BKP_AGE" in *.age) ok "backup criptografado: $(basename "$BKP_AGE")";; *) falha "backup .age nao gerado";; esac
   ls "$BACKUP_DIR" | grep -q '^cifrai-.*\.dump$' && [ "$(ls "$BACKUP_DIR" | grep -c '\.dump$')" -eq 1 ] && ok "nenhum dump em claro novo deixado" || true
   head -c 3 "$BKP_AGE" | grep -q 'age' && ok "arquivo comeca com cabecalho age (nao e PGDMP)" || falha "cabecalho inesperado"

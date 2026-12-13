@@ -1,0 +1,20 @@
+# Override do stack efemero de `pnpm validate --stack` (projeto cifrai-stacktest): sem porta publicada alem do proxy
+# (as portas do proxy vem de HTTP_PORT/HTTPS_PORT, livres e escolhidas pelo script), sub-rede propria para nao colidir
+# com o stack dev (172.31.250.0/24) nem com o cifrai-dbtest (172.31.249.0/24).
+services:
+  postgres:
+    ports: !reset []
+  api:
+    ports: !reset []
+  web:
+    ports: !reset []
+  proxy:
+    networks:
+      internal:
+        ipv4_address: 172.31.247.10
+
+networks:
+  internal:
+    ipam:
+      config: !override
+        - subnet: 172.31.247.0/24

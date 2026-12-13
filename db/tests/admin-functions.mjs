@@ -51,6 +51,14 @@ if (!OPS_PW) {
   process.exit(1);
 }
 const ops = await connect('cifrai_backoffice_ops', OPS_PW);
+// V022 (N1): agendador in-process tem papel proprio; bo_execute_deletion, bo_purge_expired_logs e bo_list_due_deletions so dele.
+const SCHED_PW = process.env.PG_SCHEDULER_PASSWORD;
+if (!SCHED_PW) {
+  console.log('FAIL defina PG_SCHEDULER_PASSWORD (papel cifrai_scheduler, V022)');
+  process.exit(1);
+}
+const sched = await connect('cifrai_scheduler', SCHED_PW);
+const SCHED_FNS = ['bo_execute_deletion', 'bo_purge_expired_logs', 'bo_list_due_deletions'];
 const OPS_FNS = [
   'bo_account_create',
   'bo_account_activate',
@@ -123,7 +131,7 @@ const mkProgress = async (userId, events = 3, xp = 120) => {
 // ---- chamadas ao back-office
 const boCall = async (fn, args) => {
   const ph = args.map((_, i) => `$${i + 1}`).join(', ');
-  const client = OPS_FNS.includes(fn) ? ops : bo;
+  const client = OPS_FNS.includes(fn) ? ops : SCHED_FNS.includes(fn) ? sched : bo;
   return (await client.query(`SELECT cifrai.${fn}(${ph}) AS r`, args)).rows[0].r;
 };
 const act = (fn, adminId, sessionId, target, reason = REASON, extra = []) =>
@@ -154,7 +162,7 @@ try {
   const intFns = fnList.filter((f) => f.proname.startsWith('int_'));
   check(
     'existem funcoes bo_*, sync_* e int_*',
-    boFns.length === 27 && syncFns.length === 3 && intFns.length >= 5,
+    boFns.length === 28 && syncFns.length === 3 && intFns.length >= 5,
     `${boFns.length}/${syncFns.length}/${intFns.length}`,
   );
   const priv = async (c, role, sig) =>
@@ -181,18 +189,24 @@ try {
   );
   for (const f of boFns) {
     const cli = OPS_FNS.includes(f.proname);
+    const sch = SCHED_FNS.includes(f.proname);
     const ok =
-      (await priv(mig, 'cifrai_backoffice', f.sig)) === !cli &&
+      (await priv(mig, 'cifrai_backoffice', f.sig)) === (!cli && !sch) &&
       (await priv(mig, 'cifrai_backoffice_ops', f.sig)) === cli &&
+      (await priv(mig, 'cifrai_scheduler', f.sig)) === sch &&
       !(await priv(mig, 'cifrai_app', f.sig)) &&
       !(await priv(mig, 'public', f.sig));
-    check(`EXECUTE ${cli ? 'so do ops (CLI)' : 'so do backoffice (API)'}: ${f.sig}`, ok);
+    check(
+      `EXECUTE ${cli ? 'so do ops (CLI)' : sch ? 'so do scheduler' : 'so do backoffice (API)'}: ${f.sig}`,
+      ok,
+    );
   }
   for (const f of syncFns) {
     const ok =
       (await priv(mig, 'cifrai_app', f.sig)) &&
       !(await priv(mig, 'cifrai_backoffice', f.sig)) &&
       !(await priv(mig, 'cifrai_backoffice_ops', f.sig)) &&
+      !(await priv(mig, 'cifrai_scheduler', f.sig)) &&
       !(await priv(mig, 'public', f.sig));
     check(`EXECUTE so do app: ${f.sig}`, ok);
   }
@@ -201,6 +215,7 @@ try {
       !(await priv(mig, 'cifrai_app', f.sig)) &&
       !(await priv(mig, 'cifrai_backoffice', f.sig)) &&
       !(await priv(mig, 'cifrai_backoffice_ops', f.sig)) &&
+      !(await priv(mig, 'cifrai_scheduler', f.sig)) &&
       !(await priv(mig, 'public', f.sig));
     check(`EXECUTE de ninguem (auxiliar interna): ${f.sig}`, ok);
   }
@@ -1449,8 +1464,9 @@ try {
     'reativar conta em janela de exclusao: PENDING_DELETION (use cancelar)',
     (await act('bo_enable_user', adminId, sidOk, u4)).code === 'PENDING_DELETION',
   );
-  const hm = (id) => createHmac('sha256', 'segredo-de-teste-rotacionavel').update(id).digest();
-  const nd = await boCall('bo_execute_deletion', [u4, hm(u4), 1, req()]);
+  const HMKEY = Buffer.from('segredo-de-teste-rotacionavel');
+  const hm = (id) => createHmac('sha256', HMKEY).update(id).digest();
+  const nd = await boCall('bo_execute_deletion', [u4, 1, HMKEY, req()]);
   check(
     'executar antes do prazo: NOT_DUE (auditado, nada apagado)',
     nd.code === 'NOT_DUE' &&
@@ -1458,10 +1474,10 @@ try {
     JSON.stringify(nd),
   );
   await expectErr(
-    bo,
-    'executar com HMAC de tamanho errado (CA301)',
-    'SELECT cifrai.bo_execute_deletion($1, $2, 1::smallint, $3)',
-    [u4, Buffer.alloc(16), req()],
+    sched,
+    'executar com chave de HMAC curta (<16 bytes): CA301',
+    'SELECT cifrai.bo_execute_deletion($1, 1::smallint, $2, $3)',
+    [u4, Buffer.alloc(15), req()],
     'CA301',
   );
   check(
@@ -1495,7 +1511,7 @@ try {
   const authEv4 = (
     await mig.query('SELECT id FROM user_auth_events WHERE user_id = $1', [u4])
   ).rows.map((r) => r.id);
-  const ex = await boCall('bo_execute_deletion', [u4, hm(u4), 1, req()]);
+  const ex = await boCall('bo_execute_deletion', [u4, 1, HMKEY, req()]);
   check(
     'executar: ok com contagens',
     ex.ok === true &&
@@ -1577,7 +1593,7 @@ try {
   );
   check(
     'executar de novo: USER_NOT_FOUND (idempotente)',
-    (await boCall('bo_execute_deletion', [u4, hm(u4), 1, req()])).code === 'USER_NOT_FOUND',
+    (await boCall('bo_execute_deletion', [u4, 1, HMKEY, req()])).code === 'USER_NOT_FOUND',
   );
   check(
     'ledger e unico por HMAC (sem duplicata)',
@@ -1801,6 +1817,9 @@ try {
       ['bo_deletion_ledger_match', [1, [Buffer.alloc(32)]]],
       ['bo_reapply_deletion', [randomUUID(), Buffer.alloc(32), 1, 'r']],
       ['bo_audit_verify', ['r']],
+      ['bo_execute_deletion', [randomUUID(), 1, Buffer.alloc(32), 'r']],
+      ['bo_purge_expired_logs', ['r']],
+      ['bo_list_due_deletions', [10]],
     ]) {
       const ph = args.map((_, i) => `$${i + 1}`).join(', ');
       await expectErr(
@@ -1812,8 +1831,9 @@ try {
       );
     }
     for (const [fn, args] of [
-      ['bo_execute_deletion', [randomUUID(), Buffer.alloc(32), 1, 'r']],
+      ['bo_execute_deletion', [randomUUID(), 1, Buffer.alloc(32), 'r']],
       ['bo_purge_expired_logs', ['r']],
+      ['bo_list_due_deletions', [10]],
       ['bo_login_lookup', ['a@b.c']],
     ]) {
       const ph = args.map((_, i) => `$${i + 1}`).join(', ');
@@ -1932,6 +1952,260 @@ try {
   const rGone = await boCall('bo_reapply_deletion', [rA, KEY, 1, req()]);
   check('M1: reapply de conta ja removida: USER_NOT_FOUND', rGone.code === 'USER_NOT_FOUND');
 
+  // N1/N2 (V022): papel cifrai_scheduler e HMAC do ledger calculado no banco.
+  {
+    const mk = async (n) => {
+      const id = await mkUser(n);
+      created.users.push(id);
+      await mkProgress(id, 2, 10);
+      return id;
+    };
+    const makeDue = (id, minutes = 1) =>
+      mig.query(
+        `UPDATE users SET disabled_at = now() - make_interval(mins => $2), deletion_requested_at = now() - make_interval(mins => $2 + 60),
+                deletion_scheduled_for = now() - make_interval(mins => $2), deletion_source = 'self' WHERE id = $1`,
+        [id, minutes],
+      );
+    const ledgerCount = async () => num(mig, 'SELECT count(*) AS n FROM deletion_ledger');
+    const nodeHmac = (id, key) => createHmac('sha256', key).update(id.toLowerCase()).digest();
+
+    // papel: atributos, matriz de EXECUTE e negativos
+    const meta = await one(
+      mig,
+      `SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolcanlogin, rolconfig FROM pg_roles WHERE rolname = 'cifrai_scheduler'`,
+    );
+    check(
+      'scheduler: LOGIN, sem superuser/createrole/createdb/replication/bypassrls',
+      meta.rolcanlogin &&
+        !meta.rolsuper &&
+        !meta.rolcreaterole &&
+        !meta.rolcreatedb &&
+        !meta.rolreplication &&
+        !meta.rolbypassrls,
+      JSON.stringify(meta),
+    );
+    const fpr = async (role, oid) =>
+      (await one(mig, `SELECT has_function_privilege($1, $2::oid, 'EXECUTE') AS p`, [role, oid])).p;
+    const bos = (
+      await mig.query(
+        `SELECT p.oid, p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'cifrai' AND (p.proname LIKE 'bo\\_%' OR p.proname LIKE 'int\\_%' OR p.proname LIKE 'sync\\_%')`,
+      )
+    ).rows;
+    let matrixOk = true;
+    const bad = [];
+    for (const f of bos) {
+      const isSched = SCHED_FNS.includes(f.proname);
+      const isOps = OPS_FNS.includes(f.proname);
+      const exp = {
+        cifrai_scheduler: isSched,
+        cifrai_backoffice_ops: isOps,
+        cifrai_backoffice: f.proname.startsWith('bo_') && !isSched && !isOps,
+        cifrai_app: f.proname.startsWith('sync_'),
+        public: false,
+      };
+      for (const [role, want] of Object.entries(exp)) {
+        const got = await fpr(role, f.oid);
+        if (got !== want) {
+          matrixOk = false;
+          bad.push(`${f.proname}:${role}=${got}`);
+        }
+      }
+    }
+    check(
+      'matriz EXECUTE (scheduler/ops/backoffice/app/public) por funcao bo_/int_/sync_',
+      matrixOk,
+      bad.join(' '),
+    );
+    check(
+      'scheduler executa exatamente 3 funcoes do schema (as do agendador)',
+      (await num(
+        mig,
+        `SELECT count(*) AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'cifrai' AND has_function_privilege('cifrai_scheduler', p.oid, 'EXECUTE')
+              AND p.proowner = (SELECT oid FROM pg_roles WHERE rolname = 'cifrai_mig')`,
+      )) === 3,
+    );
+    await sched.query('BEGIN');
+    for (const [name, sql] of [
+      ['SELECT users', 'SELECT id FROM users LIMIT 1'],
+      ['SELECT admin_v_users', 'SELECT id FROM admin_v_users LIMIT 1'],
+      ['SELECT deletion_ledger', 'SELECT 1 FROM deletion_ledger LIMIT 1'],
+      [
+        'INSERT deletion_ledger',
+        `INSERT INTO deletion_ledger (user_hmac, hmac_key_version, requested_at, scheduled_for, source) VALUES (decode(repeat('ab', 32), 'hex'), 1, now(), now(), 'self')`,
+      ],
+      ['DELETE users', 'DELETE FROM users WHERE false'],
+      ['UPDATE admin_audit_log', 'UPDATE admin_audit_log SET reason = NULL WHERE false'],
+      ['DDL', 'CREATE TABLE cifrai.zz_sched_ddl (a int)'],
+      ['lo_create', 'SELECT lo_create(0)'],
+      ['bo_login_lookup', `SELECT cifrai.bo_login_lookup('a@b.c')`],
+      [
+        'bo_session_create',
+        `SELECT cifrai.bo_session_create(gen_random_uuid(), gen_random_uuid(), '\\x00'::bytea, 'r', '1.2.3.4'::inet, 'ua')`,
+      ],
+      [
+        'bo_reapply_deletion',
+        `SELECT cifrai.bo_reapply_deletion(gen_random_uuid(), '\\x00'::bytea, 1::smallint, 'r')`,
+      ],
+      ['int_hmac_sha256', `SELECT cifrai.int_hmac_sha256('\\x00'::bytea, '\\x00'::bytea)`],
+    ]) {
+      // cada tentativa isolada: apos um erro a transacao fica abortada
+      await sched.query('SAVEPOINT s');
+      await expectErr(sched, `scheduler: ${name} negado (42501)`, sql, [], '42501');
+      await sched.query('ROLLBACK TO SAVEPOINT s');
+    }
+    await sched.query('ROLLBACK');
+    check(
+      'scheduler: config de sessao (search_path=cifrai, UTC)',
+      (meta.rolconfig ?? []).some((c) => c === 'search_path=cifrai') &&
+        (meta.rolconfig ?? []).some((c) => /^TimeZone=UTC$/i.test(c)),
+      JSON.stringify(meta.rolconfig),
+    );
+
+    // bo_list_due_deletions
+    const dueA = await mk('n2-due-a');
+    const future = await mk('n2-future');
+    await makeDue(dueA, 5);
+    await mig.query(
+      `UPDATE users SET deletion_requested_at = now(), deletion_scheduled_for = now() + interval '3 days', deletion_source = 'self', disabled_at = now() WHERE id = $1`,
+      [future],
+    );
+    const listed = (
+      await sched.query('SELECT cifrai.bo_list_due_deletions($1::integer) AS ids', [500])
+    ).rows[0].ids;
+    check(
+      'list_due: inclui a vencida e exclui a futura',
+      listed.includes(dueA) && !listed.includes(future),
+      JSON.stringify(listed),
+    );
+    await expectErr(
+      sched,
+      'list_due: limite 0 recusado (CA301)',
+      'SELECT cifrai.bo_list_due_deletions($1::integer)',
+      [0],
+      'CA301',
+    );
+    await expectErr(
+      sched,
+      'list_due: limite 501 recusado (CA301)',
+      'SELECT cifrai.bo_list_due_deletions($1::integer)',
+      [501],
+      'CA301',
+    );
+
+    // N2: assinatura antiga nao resolve; chamador nao tem como passar HMAC; chave curta recusada sem tocar o ledger
+    const led0 = await ledgerCount();
+    await expectErr(
+      sched,
+      'N2: assinatura antiga (uuid, hmac bytea, smallint, text) nao existe (42883)',
+      'SELECT cifrai.bo_execute_deletion($1::uuid, $2::bytea, $3::smallint, $4::text)',
+      [dueA, nodeHmac(dueA, Buffer.alloc(32, 1)), 1, req()],
+      '42883',
+    );
+    for (const k of [Buffer.alloc(15, 7), Buffer.alloc(0)]) {
+      await expectErr(
+        sched,
+        `N2: chave de ${k.length} bytes: CA301`,
+        'SELECT cifrai.bo_execute_deletion($1::uuid, 1::smallint, $2::bytea, $3)',
+        [dueA, k, req()],
+        'CA301',
+      );
+    }
+    await expectErr(
+      sched,
+      'N2: versao 0: CA301',
+      'SELECT cifrai.bo_execute_deletion($1::uuid, 0::smallint, $2::bytea, $3)',
+      [dueA, Buffer.alloc(32, 9), req()],
+      'CA301',
+    );
+    check(
+      'N2: recusas nao mexem no ledger nem na conta',
+      (await ledgerCount()) === led0 &&
+        (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [dueA])) === 1,
+    );
+
+    // N2: o ledger so recebe HMAC(chave, lower(user_id)) calculado no banco (igual ao createHmac do Node)
+    const nKey = randomUUID() + randomUUID(); // 72 bytes (> 64: chave vira sha256)
+    const KEYV = Buffer.from(nKey);
+    const ex = await boCall('bo_execute_deletion', [dueA, 7, KEYV, req()]);
+    const lrow = (
+      await mig.query(
+        'SELECT user_hmac, hmac_key_version, source FROM deletion_ledger WHERE hmac_key_version = 7',
+      )
+    ).rows;
+    check('N2: exclusao vencida executa (ok)', ex.ok === true, JSON.stringify(ex));
+    check(
+      'N2: ledger recebeu exatamente 1 linha, versao 7, HMAC == createHmac(chave, uuid) do Node, source preservado',
+      lrow.length === 1 &&
+        Buffer.compare(lrow[0].user_hmac, nodeHmac(dueA, KEYV)) === 0 &&
+        lrow[0].source === 'self',
+      JSON.stringify(lrow),
+    );
+    check(
+      'N2: conta apagada e auditoria da execucao com hmac_key_version',
+      (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [dueA])) === 0 &&
+        (
+          await auditRows(
+            `action = 'system.execute_deletion' AND result = 'ok' AND target_user_id = $1`,
+            [dueA],
+          )
+        ).at(-1)?.details?.hmac_key_version === 7,
+    );
+    check(
+      'N2: de novo e idempotente (USER_NOT_FOUND) e nao duplica o ledger',
+      (await boCall('bo_execute_deletion', [dueA, 7, KEYV, req()])).code === 'USER_NOT_FOUND' &&
+        (await num(mig, 'SELECT count(*) AS n FROM deletion_ledger WHERE hmac_key_version = 7')) ===
+          1,
+    );
+    // varias chaves/tamanhos contra o Node
+    for (const len of [16, 32, 64, 65, 100]) {
+      const id = await mk(`n2-len-${len}`);
+      await makeDue(id);
+      const key = Buffer.alloc(len, len);
+      const r = await boCall('bo_execute_deletion', [id, 8, key, req()]);
+      const row = (
+        await mig.query(
+          'SELECT user_hmac FROM deletion_ledger WHERE hmac_key_version = 8 AND user_hmac = $1',
+          [nodeHmac(id, key)],
+        )
+      ).rowCount;
+      check(
+        `N2: chave de ${len} bytes: ledger == Node`,
+        r.ok === true && row === 1,
+        JSON.stringify(r),
+      );
+    }
+    // um HMAC alheio nunca entra: o ledger de versao 8 so tem os 5 HMAC corretos de contas existentes
+    check(
+      'N2: ledger v8 so tem os 5 HMAC corretos (nenhum valor arbitrario)',
+      (await num(mig, 'SELECT count(*) AS n FROM deletion_ledger WHERE hmac_key_version = 8')) ===
+        5,
+    );
+    // minuscula: o uuid e normalizado (HMAC do texto em minusculas)
+    const idU = await mk('n2-upper');
+    await makeDue(idU);
+    await boCall('bo_execute_deletion', [idU.toUpperCase(), 9, KEYV, req()]);
+    check(
+      'N2: uuid em maiusculas gera o mesmo HMAC do minusculo',
+      (await num(
+        mig,
+        'SELECT count(*) AS n FROM deletion_ledger WHERE hmac_key_version = 9 AND user_hmac = $1',
+        [nodeHmac(idU, KEYV)],
+      )) === 1,
+    );
+    // nao vencida: NOT_DUE, ledger intacto
+    const l1 = await ledgerCount();
+    const ndue = await boCall('bo_execute_deletion', [future, 7, KEYV, req()]);
+    check(
+      'N2: antes do prazo NOT_DUE sem ledger',
+      ndue.code === 'NOT_DUE' && (await ledgerCount()) === l1,
+      JSON.stringify(ndue),
+    );
+    // reapply (ops) continua coerente com a nova execucao: reaplica conta recriada com o mesmo id? (so o par casado)
+    await mig.query('DELETE FROM deletion_ledger WHERE hmac_key_version IN (7, 8, 9)');
+  }
+
   // B1: desativada por outro motivo, agendada e cancelada continua desativada; a ativa volta ativa.
   const bAbuse = await mkUser('b1-abuse');
   created.users.push(bAbuse);
@@ -2011,5 +2285,6 @@ try {
   await bo.end();
   await app.end();
   await ops.end();
+  await sched.end();
 }
 process.exit(failed ? 1 : 0);

@@ -18,7 +18,8 @@
 #                               dump; nao e segredo (hash de uma linha de auditoria). Copie-a para FORA da VM (BACKUP_ANCHOR_FILE no
 #                               BACKUP_UPLOAD_CMD) e, de preferencia, para um local que o atacante do banco nao reescreva. Ver docs/runbooks/admin-deploy.md.
 #   BACKUP_REQUIRE_OFFSITE      1 = falha se nao houver BACKUP_UPLOAD_CMD ou se ele nao enviar a ancora (BACKUP_ANCHOR_FILE) quando ela existe.
-#                               Padrao: 1 com INIT_ENV=production, 0 fora disso. 0 explicito em prod = excecao (so aviso). F1-26.9 B6.
+#                               Padrao: 1 SEMPRE (nao depende de INIT_ENV, que o cron nao exporta). 0 explicito = excecao (so aviso):
+#                               use so em dev/testes (test-backup-restore.sh, test-deploy.sh). F1-26.9 B6/N4.
 #   BACKUP_UPLOAD_CMD           comando shell executado ao final com BACKUP_FILE e BACKUP_SHA256_FILE no ambiente
 #                               (copia para FORA da VM, ex.: rclone/scp/s3). Sem isto o backup mora no mesmo disco do banco.
 # AVISO: este script NAO substitui a copia fora da VM. Perdeu a VM/disco, perdeu o banco e o backup junto.
@@ -54,10 +55,10 @@ fi
 if [ "$CRIPTO" -eq 0 ]; then
   echo "AVISO: backup SEM criptografia por BACKUP_REQUIRE_ENCRYPTION=0 (contem e-mail e hash de senha)." >&2
 fi
-if [ "${INIT_ENV:-}" = "production" ]; then REQUIRE_OFFSITE_DEFAULT=1; else REQUIRE_OFFSITE_DEFAULT=0; fi
-REQUIRE_OFFSITE="${BACKUP_REQUIRE_OFFSITE:-$REQUIRE_OFFSITE_DEFAULT}"
+# Padrao seguro: exige copia fora da VM em qualquer ambiente; so BACKUP_REQUIRE_OFFSITE=0 explicito a dispensa.
+REQUIRE_OFFSITE="${BACKUP_REQUIRE_OFFSITE:-1}"
 if [ -z "${BACKUP_UPLOAD_CMD:-}" ] && [ "$REQUIRE_OFFSITE" = "1" ]; then
-  die "copia fora da VM obrigatoria (producao): defina BACKUP_UPLOAD_CMD (dump + ancora) ou, so como excecao explicita, BACKUP_REQUIRE_OFFSITE=0"
+  die "copia fora da VM obrigatoria (padrao): defina BACKUP_UPLOAD_CMD (dump + ancora) ou, so como excecao explicita, BACKUP_REQUIRE_OFFSITE=0"
 fi
 if [ -z "${BACKUP_UPLOAD_CMD:-}" ]; then
   echo "AVISO: BACKUP_UPLOAD_CMD nao definido: o backup fica so nesta VM (nao protege contra perda do disco)." >&2

@@ -113,6 +113,37 @@ ALTER ROLE cifrai_backoffice_ops SET timezone = 'UTC';
 ALTER ROLE cifrai_backoffice_ops SET statement_timeout = '30s';
 ALTER ROLE cifrai_backoffice_ops SET lock_timeout = '5s';
 ALTER ROLE cifrai_backoffice_ops SET idle_in_transaction_session_timeout = '30s';
+ALTER ROLE cifrai_backoffice_ops SET log_statement = 'none';
+ALTER ROLE cifrai_backoffice_ops SET log_parameter_max_length = 0;
+ALTER ROLE cifrai_backoffice_ops SET log_min_duration_statement = -1;
 SQL
   psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname cifrai -f /docker-entrypoint-initdb.d/lib/backoffice-ops-grants.sql
+fi
+
+# cifrai_scheduler (F1-26.9 N1/V022, agendador in-process): papel proprio, so EXECUTE em 3 funcoes bo_*. Em prod a senha normalmente
+# NAO esta no ambiente do postgres (use infra/scripts/add-backoffice-scheduler-role.sh); este bloco serve a ambientes efemeros.
+SCHED_PW="${PG_SCHEDULER_PASSWORD:-}"
+if [ -n "$SCHED_PW" ]; then
+  if [ "${INIT_ENV:-}" = "production" ]; then
+    case "$SCHED_PW" in
+      [Cc][Hh][Aa][Nn][Gg][Ee]_[Mm][Ee]* | dev_*)
+        echo "ERRO: INIT_ENV=production e PG_SCHEDULER_PASSWORD e um placeholder (CHANGE_ME*/dev_*)." >&2
+        exit 1
+        ;;
+    esac
+  fi
+  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+\getenv sched_pw PG_SCHEDULER_PASSWORD
+CREATE ROLE cifrai_scheduler LOGIN PASSWORD :'sched_pw'
+  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+ALTER ROLE cifrai_scheduler SET search_path = cifrai;
+ALTER ROLE cifrai_scheduler SET timezone = 'UTC';
+ALTER ROLE cifrai_scheduler SET statement_timeout = '30s';
+ALTER ROLE cifrai_scheduler SET lock_timeout = '5s';
+ALTER ROLE cifrai_scheduler SET idle_in_transaction_session_timeout = '30s';
+ALTER ROLE cifrai_scheduler SET log_statement = 'none';
+ALTER ROLE cifrai_scheduler SET log_parameter_max_length = 0;
+ALTER ROLE cifrai_scheduler SET log_min_duration_statement = -1;
+SQL
+  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname cifrai -f /docker-entrypoint-initdb.d/lib/scheduler-grants.sql
 fi

@@ -17,7 +17,7 @@ for arg in "$@"; do
     --e2e) COM_E2E=1 ;;
     -h | --help)
       echo "Uso: infra/scripts/validate.sh [--stack] [--db] [--e2e]"
-      echo "  --stack  sobe o stack (HTTP 8088 / HTTPS 8443), confere saude e endpoints, derruba no fim"
+      echo "  --stack  sobe um stack isolado (projeto cifrai-stacktest, portas livres aleatorias), confere saude e endpoints, derruba so ele no fim"
       echo "  --db     roda Flyway migrate/info/validate, privilegios do cifrai_app e integracao da API num Postgres efemero (projeto cifrai-dbtest)"
       echo "  --e2e    roda o E2E Playwright (mobile 360x640 e desktop 1280x800); exige o Chromium e as libs do sistema (playwright install --with-deps chromium)"
       exit 0
@@ -96,20 +96,55 @@ resumo() {
 }
 
 # ---------- stack ----------
+# Stack EFEMERO e isolado (projeto compose cifrai-stacktest, volumes/rede proprios, portas livres escolhidas na hora,
+# segredos aleatorios descartados no fim): nunca toca no stack dev nem em 80/443/8088/8443. O teardown e SO deste projeto.
+STACK_PROJETO=cifrai-stacktest
 STACK_SUBIU=0
+COMPOSE_STACKTEST=(docker compose -p "$STACK_PROJETO" -f compose.yaml -f compose.dev.yaml -f infra/compose.stacktest.yaml)
+
+porta_livre() { # porta_livre <porta>: 0 se ninguem escuta/aceita nela
+  ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+escolher_porta() { # escolher_porta <ja usadas...>: sorteia em 20000-39999, fora de 80/443/8088/8443
+  local p t
+  for t in $(seq 1 50); do
+    p=$((20000 + RANDOM % 20000))
+    case " $* " in *" $p "*) continue ;; esac
+    if porta_livre "$p"; then echo "$p"; return 0; fi
+  done
+  return 1
+}
+stack_ambiente() {
+  if [ -z "${ST_HTTP_PORT:-}" ]; then
+    ST_HTTP_PORT="$(escolher_porta)" || { echo "ERRO: sem porta livre para o stack de teste" >&2; return 1; }
+    ST_HTTPS_PORT="$(escolher_porta "$ST_HTTP_PORT")" || { echo "ERRO: sem porta livre para o stack de teste" >&2; return 1; }
+  fi
+  : "${ST_ADMIN_PW:=$(openssl rand -hex 16)}"
+  : "${ST_MIG_PW:=$(openssl rand -hex 16)}"
+  : "${ST_APP_PW:=$(openssl rand -hex 16)}"
+  : "${ST_SESSION:=$(openssl rand -hex 32)}"
+  export ST_HTTP_PORT ST_HTTPS_PORT ST_ADMIN_PW ST_MIG_PW ST_APP_PW ST_SESSION
+}
+stackcompose() {
+  stack_ambiente || return 1
+  HTTP_PORT="$ST_HTTP_PORT" HTTPS_PORT="$ST_HTTPS_PORT" \
+    POSTGRES_PASSWORD="$ST_ADMIN_PW" PG_MIG_PASSWORD="$ST_MIG_PW" PG_APP_PASSWORD="$ST_APP_PW" SESSION_SECRET="$ST_SESSION" \
+    PG_BACKOFFICE_PASSWORD= PG_BACKOFFICE_OPS_PASSWORD= PG_SCHEDULER_PASSWORD= ADMIN_ENABLED= TRUST_PROXY=172.31.247.10 \
+    "${COMPOSE_STACKTEST[@]}" "$@"
+}
 derrubar_stack() {
   if [ "$STACK_SUBIU" -eq 1 ]; then
     echo
-    echo "==> Derrubando o stack (trap)..."
-    HTTP_PORT=8088 HTTPS_PORT=8443 "${COMPOSE_DEV[@]}" down --remove-orphans >/dev/null 2>&1 \
-      && echo "Stack derrubado." || echo "AVISO: falha ao derrubar o stack; confira 'docker compose ps'."
+    echo "==> Derrubando o stack de teste ($STACK_PROJETO, down -v)..."
+    stackcompose down -v --remove-orphans >/dev/null 2>&1 \
+      && echo "Stack de teste removido." || echo "AVISO: falha ao remover o projeto $STACK_PROJETO; confira 'docker compose ls'."
     STACK_SUBIU=0
   fi
 }
 limpar_stub_db() {
   # O bind mount de arquivo cria um stub vazio (root) em apps/api/scripts; remover se vazio.
   local nome stub
-  for nome in app-privileges progress-model admin-privileges admin-functions; do
+  for nome in app-privileges progress-model admin-privileges admin-functions auth-events-reason; do
     stub="$RAIZ/apps/api/scripts/$nome.mjs"
     if [ -e "$stub" ] && [ ! -s "$stub" ]; then rm -f "$stub" 2>/dev/null || true; fi
   done
@@ -125,9 +160,10 @@ ao_sair() {
 trap ao_sair EXIT
 
 stack_subir() {
-  export HTTP_PORT=8088 HTTPS_PORT=8443
+  stack_ambiente || return 1
+  echo "projeto $STACK_PROJETO, HTTP $ST_HTTP_PORT, HTTPS $ST_HTTPS_PORT"
   STACK_SUBIU=1
-  "${COMPOSE_DEV[@]}" up -d --build api web proxy
+  stackcompose up -d --build api web proxy
 }
 
 stack_saudavel() {
@@ -135,7 +171,7 @@ stack_saudavel() {
   while :; do
     local todos=1
     for svc in api web proxy; do
-      id="$("${COMPOSE_DEV[@]}" ps -q "$svc" 2>/dev/null || true)"
+      id="$(stackcompose ps -q "$svc" 2>/dev/null || true)"
       st="ausente"
       if [ -n "$id" ]; then st="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || echo ausente)"; fi
       [ "$st" = "healthy" ] || todos=0
@@ -143,7 +179,7 @@ stack_saudavel() {
     if [ "$todos" -eq 1 ]; then echo "api, web e proxy: healthy"; return 0; fi
     if [ $((SECONDS - ini)) -ge "$limite" ]; then
       echo "ERRO: timeout de ${limite}s esperando os servicos ficarem healthy." >&2
-      "${COMPOSE_DEV[@]}" ps >&2 || true
+      stackcompose ps >&2 || true
       return 1
     fi
     sleep 3
@@ -153,9 +189,9 @@ stack_saudavel() {
 checar_url() { # checar_url <caminho> <trecho esperado no corpo, opcional>
   local caminho="$1" esperado="${2:-}" corpo codigo
   corpo="$(mktemp)"
-  codigo="$(curl -sk --max-time 10 -o "$corpo" -w '%{http_code}' "https://localhost:8443$caminho" || echo 000)"
+  codigo="$(curl -sk --max-time 10 -o "$corpo" -w '%{http_code}' "https://localhost:$ST_HTTPS_PORT$caminho" || echo 000)"
   if [ "$codigo" != "200" ]; then
-    echo "ERRO: https://localhost:8443$caminho respondeu HTTP $codigo (esperado 200)" >&2
+    echo "ERRO: https://localhost:$ST_HTTPS_PORT$caminho respondeu HTTP $codigo (esperado 200)" >&2
     rm -f "$corpo"; return 1
   fi
   if [ -n "$esperado" ] && ! grep -q "$esperado" "$corpo"; then
@@ -183,11 +219,12 @@ db_ambiente() {
   : "${DB_APP_PW:=$(openssl rand -hex 16)}"
   : "${DB_BO_PW:=$(openssl rand -hex 16)}"
   : "${DB_OPS_PW:=$(openssl rand -hex 16)}"
-  export DB_ADMIN_PW DB_MIG_PW DB_APP_PW DB_BO_PW DB_OPS_PW
+  : "${DB_SCHEDULER_PW:=$(openssl rand -hex 16)}"
+  export DB_ADMIN_PW DB_MIG_PW DB_APP_PW DB_BO_PW DB_OPS_PW DB_SCHEDULER_PW
 }
 dbcompose() {
   db_ambiente
-  POSTGRES_PASSWORD="$DB_ADMIN_PW" PG_MIG_PASSWORD="$DB_MIG_PW" PG_APP_PASSWORD="$DB_APP_PW" PG_BACKOFFICE_PASSWORD="$DB_BO_PW" PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
+  POSTGRES_PASSWORD="$DB_ADMIN_PW" PG_MIG_PASSWORD="$DB_MIG_PW" PG_APP_PASSWORD="$DB_APP_PW" PG_BACKOFFICE_PASSWORD="$DB_BO_PW" PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" PG_SCHEDULER_PASSWORD="$DB_SCHEDULER_PW" \
     SESSION_SECRET="${DB_SESSION_SECRET:-$(printf 'dbtest-%s' "$DB_APP_PW$DB_MIG_PW")}" \
     "${COMPOSE_DBTEST[@]}" "$@"
 }
@@ -219,22 +256,28 @@ db_privilegios() { db_node app-privileges; }
 db_admin_privilegios() { # conecta como cifrai_app, cifrai_mig e cifrai_backoffice (senhas efemeras do projeto de teste)
   dbcompose run --rm --no-deps \
     -e PGHOST=postgres -e PGPORT=5432 -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" \
-    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
+    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" -e PG_SCHEDULER_PASSWORD="$DB_SCHEDULER_PW" \
     -v "./db/tests/admin-privileges.mjs:/repo/apps/api/scripts/admin-privileges.mjs:ro" \
     api node scripts/admin-privileges.mjs
 }
 db_admin_funcoes() { # funcoes SECURITY DEFINER (F1-26.2): mesmas senhas efemeras; grava linhas na auditoria (so em Postgres efemero)
   dbcompose run --rm --no-deps \
     -e PGHOST=postgres -e PGPORT=5432 -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" \
-    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
+    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" -e PG_SCHEDULER_PASSWORD="$DB_SCHEDULER_PW" \
     -v "./db/tests/admin-functions.mjs:/repo/apps/api/scripts/admin-functions.mjs:ro" \
     api node scripts/admin-functions.mjs
 }
 db_progresso() { db_node progress-model; }
+db_auth_reason() { # V023: usa cifrai_app e cifrai_mig (senha efemera do projeto de teste)
+  dbcompose run --rm --no-deps \
+    -e PGHOST=postgres -e PGPORT=5432 -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" -e PG_MIG_PASSWORD="$DB_MIG_PW" \
+    -v "./db/tests/auth-events-reason.mjs:/repo/apps/api/scripts/auth-events-reason.mjs:ro" \
+    api node scripts/auth-events-reason.mjs
+}
 db_integracao() {
   # progress-reset/account-deletion/admin(-reads/-actions/-ops).integration.test.ts chamam bo_* (F1-26.3/.5/.6): precisam das senhas efemeras do dono do schema e do back-office
   dbcompose run --rm --no-deps -e RUN_DB_TESTS=1 \
-    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
+    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" -e PG_SCHEDULER_PASSWORD="$DB_SCHEDULER_PW" \
     api pnpm exec vitest run src/routes/auth.integration.test.ts src/routes/progress.integration.test.ts \
     src/routes/progress-reset.integration.test.ts src/routes/activity.integration.test.ts \
     src/routes/account-deletion.integration.test.ts src/routes/admin.integration.test.ts \
@@ -298,6 +341,7 @@ if [ "$COM_DB" -eq 1 ] && [ "$FALHOU" -eq 0 ]; then
     [ "$FALHOU" -ne 0 ] || etapa "db admin-privileges" db_admin_privilegios
     [ "$FALHOU" -ne 0 ] || etapa "db admin-functions" db_admin_funcoes
     [ "$FALHOU" -ne 0 ] || etapa "db progress-model" db_progresso
+    [ "$FALHOU" -ne 0 ] || etapa "db auth-events-reason" db_auth_reason
     [ "$FALHOU" -ne 0 ] || etapa "db integracao da API" db_integracao
     derrubar_db
   else

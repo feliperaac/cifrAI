@@ -410,6 +410,94 @@ const mig0 = await connect('cifrai_mig', process.env.PG_MIG_PASSWORD);
   }
 }
 
+// ---- cifrai_scheduler (V022, N1): agendador in-process, so EXECUTE em 3 funcoes. Senha opcional (PG_SCHEDULER_PASSWORD).
+{
+  const SCHED_PW = process.env.PG_SCHEDULER_PASSWORD;
+  const meta = await mig0.query(
+    `SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname = 'cifrai_scheduler'`,
+  );
+  check('papel cifrai_scheduler existe', meta.rows.length === 1);
+  const r = meta.rows[0] ?? {};
+  check(
+    'scheduler: LOGIN, sem superuser/createrole/createdb/replication/bypassrls',
+    r.rolcanlogin &&
+      !r.rolsuper &&
+      !r.rolcreaterole &&
+      !r.rolcreatedb &&
+      !r.rolreplication &&
+      !r.rolbypassrls,
+    JSON.stringify(r),
+  );
+  const tp = async (t, op) =>
+    (
+      await mig0.query('SELECT has_table_privilege($1, $2, $3) AS p', [
+        'cifrai_scheduler',
+        `cifrai.${t}`,
+        op,
+      ])
+    ).rows[0].p;
+  for (const t of [...ADMIN_TABLES, ...LOG_TABLES, 'users', ...VIEWS]) {
+    for (const op of ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
+      check(`scheduler sem ${op} em ${t}`, !(await tp(t, op)));
+    }
+  }
+  const fp = async (role, sig) =>
+    (await mig0.query('SELECT has_function_privilege($1, $2, $3) AS p', [role, sig, 'EXECUTE']))
+      .rows[0].p;
+  for (const sig of [
+    'cifrai.bo_list_due_deletions(integer)',
+    'cifrai.bo_execute_deletion(uuid,smallint,bytea,text)',
+    'cifrai.bo_purge_expired_logs(text)',
+  ]) {
+    check(
+      `EXECUTE ${sig}: scheduler sim; backoffice/ops/app/public nao`,
+      (await fp('cifrai_scheduler', sig)) &&
+        !(await fp('cifrai_backoffice', sig)) &&
+        !(await fp('cifrai_backoffice_ops', sig)) &&
+        !(await fp('cifrai_app', sig)) &&
+        !(await fp('public', sig)),
+    );
+  }
+  const total = (
+    await mig0.query(
+      `SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'cifrai' AND has_function_privilege('cifrai_scheduler', p.oid, 'EXECUTE')
+          AND p.proowner = (SELECT oid FROM pg_roles WHERE rolname = 'cifrai_mig')`,
+    )
+  ).rows[0].n;
+  check('scheduler executa exatamente 3 funcoes do schema', total === 3, `n=${total}`);
+  const ddl = await mig0.query(
+    `SELECT has_schema_privilege('cifrai_scheduler', 'cifrai', 'CREATE') AS c, has_database_privilege('cifrai_scheduler', current_database(), 'CREATE') AS d`,
+  );
+  check(
+    'scheduler sem CREATE no schema nem no banco',
+    !ddl.rows[0].c && !ddl.rows[0].d,
+    JSON.stringify(ddl.rows[0]),
+  );
+  if (SCHED_PW) {
+    const sc = await connect('cifrai_scheduler', SCHED_PW);
+    await sc.query('BEGIN');
+    await expectErr(
+      sc,
+      'scheduler: DDL negado',
+      'CREATE TABLE cifrai.sched_hack (x int)',
+      [],
+      '42501',
+    );
+    await expectErr(
+      sc,
+      'scheduler: SELECT users negado',
+      'SELECT id FROM users LIMIT 1',
+      [],
+      '42501',
+    );
+    await sc.query('ROLLBACK');
+    await sc.end();
+  } else {
+    console.log('AVISO: PG_SCHEDULER_PASSWORD ausente; scheduler so verificado pelos catalogos');
+  }
+}
+
 // ---- cifrai_mig: nem o dono altera a auditoria; hash encadeado
 const mig = await connect('cifrai_mig', process.env.PG_MIG_PASSWORD);
 await mig.query('BEGIN');

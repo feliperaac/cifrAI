@@ -116,6 +116,8 @@ export const adminMessages = {
     'Sem janela de arrependimento: a exclusão é executada na próxima rodada do agendador e não tem volta.',
   'admin.dialog.warn.cancelDeletion': 'A conta volta ao normal.',
   'admin.dialog.reason': 'Motivo (fica na auditoria, de 10 a 500 caracteres)',
+  'admin.dialog.reasonHint':
+    'Não escreva dados pessoais (e-mail, nome, telefone) no motivo: ele fica na auditoria.',
   'admin.dialog.reasonCount': '{n} de 500',
   'admin.dialog.code': 'Código do autenticador (6 dígitos)',
   'admin.dialog.codeHint': 'Confirmação extra: vale por 5 minutos para as próximas ações.',

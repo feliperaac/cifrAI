@@ -17,6 +17,22 @@ const health = (): Plugin => ({
   },
 });
 
+// O admin (ADR-0007) nao e instalavel: o vite-plugin-pwa injeta <link rel="manifest"> em todas as entradas HTML.
+const stripAdminManifest = (): Plugin => ({
+  name: 'cifrai-admin-no-manifest',
+  enforce: 'post',
+  transformIndexHtml: {
+    order: 'post',
+    handler(html, ctx) {
+      if (!/(^|\/)admin\/index\.html$/.test(ctx.path)) return html;
+      return html
+        .replace(/<link[^>]*rel="manifest"[^>]*>\s*/g, '')
+        .replace(/<link[^>]*rel="apple-touch-icon"[^>]*>\s*/g, '')
+        .replace(/<meta[^>]*name="theme-color"[^>]*>\s*/g, '');
+    },
+  },
+});
+
 export default defineConfig({
   cacheDir: process.env['VITE_CACHE_DIR'] ?? 'node_modules/.vite',
   plugins: [
@@ -61,6 +77,7 @@ export default defineConfig({
         clientsClaim: true,
       },
     }),
+    stripAdminManifest(),
   ],
   build: {
     rollupOptions: {

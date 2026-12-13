@@ -198,9 +198,12 @@ export function ActionDialog({ action, userId, resetId, onClose, onDone }: Actio
                 rows={3}
                 maxLength={ADMIN_REASON_MAX}
                 value={reason}
-                aria-describedby={`${uid}-count`}
+                aria-describedby={`${uid}-hint ${uid}-count`}
                 onChange={(e) => setReason(e.target.value)}
               />
+              <p id={`${uid}-hint`} className="field__hint">
+                {ta('admin.dialog.reasonHint')}
+              </p>
               <p id={`${uid}-count`} className="field__hint">
                 {ta('admin.dialog.reasonCount', { n: trimmed.length })}
               </p>

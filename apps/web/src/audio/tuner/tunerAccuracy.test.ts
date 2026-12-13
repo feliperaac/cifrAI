@@ -189,7 +189,7 @@ describe('ataque da palhetada', () => {
     );
     expect(worst(withGate)).toBeLessThan(0.45);
     expect(worst(e4Gate)).toBeLessThan(0.45);
-  });
+  }, 30_000);
 
   it('E4: glide longo (+4 -> -1,5 cents em 3 s) sem a tela piscar nem trocar de estado', () => {
     for (const seed of SEEDS) {

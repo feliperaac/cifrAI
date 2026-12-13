@@ -89,7 +89,8 @@ const { Client } = require("pg");
 }
 
 smoke() {
-  local host; host="$(env_val SITE_ADDRESS)"; host="${host:-localhost}"; host="${host#https://}"; host="${host%%[:/]*}"
+  # SITE_ADDRESS pode ser uma LISTA do Caddy ("localhost, 192.168.20.234, app.dominio"): o smoke usa so a primeira entrada.
+  local host; host="$(env_val SITE_ADDRESS)"; host="${host%%,*}"; host="${host//[[:space:]]/}"; host="${host:-localhost}"; host="${host#https://}"; host="${host%%[:/]*}"
   local c=(curl -sk --max-time 5 --resolve "$host:$HSP:127.0.0.1") u="https://$host:$HSP" fim=$((SECONDS + 90)) h code
   until [ "$("${c[@]}" -o /dev/null -w '%{http_code}' "$u/api/ready" || true)" = 200 ]; do
     [ "$SECONDS" -lt "$fim" ] || { echo "    smoke: /api/ready nao chegou a 200 em 90 s (host=$host)" >&2; return 1; }

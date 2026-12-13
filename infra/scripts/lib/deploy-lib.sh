@@ -96,6 +96,7 @@ subir_e_esperar() { # up -d com a tag e espera todos healthy
 
 smoke() { # /api/ready e / pelo proxy (TLS interno => -k; com TLS_MODE=<e-mail> valida a cadeia)
   local host="${DEPLOY_SMOKE_HOST:-${SITE_ADDRESS:-localhost}}" porta="${DEPLOY_SMOKE_PORT:-${HTTPS_PORT:-443}}"
+  host="${host%%,*}"; host="${host//[[:space:]]/}"; host="${host:-localhost}" # SITE_ADDRESS pode ser lista do Caddy: usa a 1a entrada
   host="${host#https://}"
   host="${host%%[:/]*}"
   local curl_tls=(-k)

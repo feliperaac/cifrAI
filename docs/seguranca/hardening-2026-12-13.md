@@ -1,3 +1,5 @@
+> **Correção (2026-12-13, depois):** o servidor em que o H1 foi observado é o ambiente **DEV**, não a produção (a produção ainda será provisionada). O H1 (e o H2) passam a ser requisitos da produção: ela deve subir por `compose.prod.yaml`/`deploy.sh`, nunca com `compose.dev.yaml`. O desenho do modo prod está provado em projeto isolado (`test-prod-local.sh`).
+
 # Hardening, 1ª passada (security-hardening), 2026-12-13 (VL-0098)
 
 Escopo: segredos no repositório e no histórico, canal e cabeçalhos, API (limites), supply chain, LGPD (`docs/lgpd/`). Não repete os achados de `revisao-f1-26-9*.md`.

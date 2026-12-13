@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { INSTRUMENTS, TunerTracker, type PitchSourceHandlers } from '../../audio/tuner';
+import {
+  INSTRUMENTS,
+  TunerTracker,
+  type InstrumentId,
+  type PitchSourceHandlers,
+} from '../../audio/tuner';
 import { TunerScreen } from '../TunerScreen';
 import type { TunerEngine } from '../useTuner';
 
@@ -12,7 +17,7 @@ export default function DemoTuner() {
   const timer = useRef<number | null>(null);
   const [cents, setCents] = useState(-20);
   const [stringNumber, setStringNumber] = useState(6);
-  const params = useRef({ cents: -20, stringNumber: 6, instrument: 'guitar' as 'guitar' | 'bass' });
+  const params = useRef({ cents: -20, stringNumber: 6, instrument: 'guitar' as InstrumentId });
   useEffect(() => {
     params.current.cents = cents;
     params.current.stringNumber = stringNumber;

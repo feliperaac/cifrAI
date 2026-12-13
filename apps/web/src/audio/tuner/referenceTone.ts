@@ -6,6 +6,8 @@
  *   const { playString, stop, playingString, error } = useReferenceTone();
  *   playString(6)  // chamar DIRETO no onClick/onKeyDown (gesto do usuário)
  *   playString(4, 'bass')  // baixo: 4..1 = E1 A1 D2 G2 (instrumento padrão: 'guitar')
+ *   playString(5, 'bass5') // 5 cordas: 5..1 = B0 E1 A1 D2 G2; 'bass6': 6..1 = B0 E1 A1 D2 G2 C3
+ *   playString(5, 'bass5', 'twelfth') // 12ª casa: toca 2x (B0 -> B1, 61,7 Hz)
  *   stop()
  *   - playingString: 1..6 | null; fica ativo durante toda a janela de repetições e volta a
  *     null no fim da janela ou no stop().
@@ -27,7 +29,7 @@
  * - O timer só dispara repetições; nada aqui depende de precisão de tempo (não é metrônomo).
  */
 import type { ChordFrets } from '../chordNotes';
-import { INSTRUMENTS, type InstrumentId } from './tuning';
+import { fretMultiplier, INSTRUMENTS, type FretMode, type InstrumentId } from './tuning';
 
 export const REPEAT_INTERVAL_MS = 2500;
 export const REPEAT_COUNT = 5;
@@ -35,8 +37,10 @@ export const REPEAT_COUNT = 5;
 export interface ReferenceNote {
   instrument: InstrumentId;
   stringNumber: number;
-  /** Frequência exata da corda solta (Hz). */
+  /** Frequência a tocar (Hz): a da corda solta, ou o dobro no modo 'twelfth'. */
   frequency: number;
+  /** 'twelfth' = nota da 12ª casa (1 oitava acima, harmônico natural), audível em alto-falante de celular. */
+  fret: FretMode;
   /** Violão: acorde de uma nota (síntese dos exercícios). Baixo: null (usa `frequency`). */
   chord: ChordFrets | null;
 }
@@ -53,8 +57,12 @@ export interface ReferenceToneDeps {
 }
 
 export interface ReferenceTone {
-  /** Toca a corda (violão 1..6, baixo 1..4) e agenda as repetições; false se inválida. */
-  play(stringNumber: number, instrument?: InstrumentId): boolean;
+  /**
+   * Toca a corda (violão 1..6, baixo 1..4, bass5 1..5, bass6 1..6) e agenda as repetições; false se
+   * inválida. `fret = 'twelfth'` só vale para baixo (toca 2x a corda solta; B0 = 30,87 Hz mal sai
+   * no alto-falante do celular); no violão é ignorado.
+   */
+  play(stringNumber: number, instrument?: InstrumentId, fret?: FretMode): boolean;
   stop(): void;
   dispose(): void;
 }
@@ -76,13 +84,19 @@ export function createReferenceTone(deps: ReferenceToneDeps): ReferenceTone {
     timer = undefined;
   };
 
-  function play(stringNumber: number, instrument: InstrumentId = 'guitar'): boolean {
+  function play(
+    stringNumber: number,
+    instrument: InstrumentId = 'guitar',
+    fret: FretMode = 'open',
+  ): boolean {
     const target = INSTRUMENTS[instrument].strings.find((s) => s.number === stringNumber);
     if (target === undefined) return false;
+    const effectiveFret: FretMode = instrument === 'guitar' ? 'open' : fret;
     const note: ReferenceNote = {
       instrument,
       stringNumber,
-      frequency: target.frequency,
+      fret: effectiveFret,
+      frequency: target.frequency * fretMultiplier(effectiveFret),
       chord: instrument === 'guitar' ? openStringChord(stringNumber) : null,
     };
     clear();

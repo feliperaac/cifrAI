@@ -7,6 +7,8 @@ import type {
   PitchSource,
   TunerState,
 } from '../audio/tuner';
+import { isBassInstrument } from '../audio/tuner/tuning';
+import { loadInstrument, saveInstrument } from './instruments';
 import { clampA4, loadReferencePitch, saveReferencePitch } from '../audio/tuner/referencePitch';
 import {
   DEFAULT_BLOCK_MS,
@@ -67,6 +69,8 @@ export interface UseTunerOptions {
   loadEngine?: () => Promise<TunerEngine>;
   /** Injeção para testes: referência inicial (padrão: a salva no aparelho, ou 440). */
   initialA4Hz?: number;
+  /** Injeção para testes: instrumento inicial (padrão: o salvo no aparelho, ou violão). */
+  initialInstrument?: InstrumentId;
 }
 
 export interface TunerDiagnostics {
@@ -128,13 +132,20 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
   const diagSamples = useRef<DiagnosticSample[]>([]);
   const diagStart = useRef(0);
 
+  const [initialInstrument] = useState<InstrumentId>(
+    () => options.initialInstrument ?? loadInstrument(),
+  );
   const sourceRef = useRef<PitchSource | null>(null);
   const trackerRef = useRef<ReturnType<TunerEngine['createTracker']> | null>(null);
   const targetRef = useRef<TunerTarget>('auto');
-  const [instrument, setInstrumentState] = useState<InstrumentId>('guitar');
+  const [instrument, setInstrumentState] = useState<InstrumentId>(initialInstrument);
   const [twelfthFret, setTwelfthState] = useState(true);
   const twelfthRef = useRef(true);
-  const configRef = useRef<TunerConfig>({ instrument: 'guitar', fret: 'open', a4Hz });
+  const configRef = useRef<TunerConfig>({
+    instrument: initialInstrument,
+    fret: isBassInstrument(initialInstrument) ? 'twelfth' : 'open',
+    a4Hz,
+  });
   // Invalida start() em voo quando stop()/desmontagem acontece antes de terminar.
   const runRef = useRef(0);
 
@@ -256,9 +267,10 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
   const setInstrument = useCallback(
     (next: InstrumentId) => {
       setInstrumentState(next);
+      saveInstrument(next);
       applyConfig({
         instrument: next,
-        fret: next === 'bass' && twelfthRef.current ? 'twelfth' : 'open',
+        fret: isBassInstrument(next) && twelfthRef.current ? 'twelfth' : 'open',
       });
     },
     [applyConfig],
@@ -270,7 +282,7 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
       setTwelfthState(on);
       applyConfig({
         instrument: configRef.current.instrument,
-        fret: configRef.current.instrument === 'bass' && on ? 'twelfth' : 'open',
+        fret: isBassInstrument(configRef.current.instrument) && on ? 'twelfth' : 'open',
       });
     },
     [applyConfig],

@@ -1751,3 +1751,7 @@ body {
   text-align: center;
   font-size: 0.875rem;
 }
+
+.tuner-segmented--3 {
+  grid-template-columns: repeat(3, 1fr);
+}

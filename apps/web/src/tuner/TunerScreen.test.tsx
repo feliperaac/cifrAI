@@ -77,6 +77,7 @@ const feed = (source: FakeSource, hz: number | null, times = 6) => {
   });
 };
 
+beforeEach(() => localStorage.clear());
 afterEach(() => vi.useRealTimers());
 
 describe('TunerScreen', () => {
@@ -432,7 +433,7 @@ describe('TunerScreen', () => {
       expect(toggle).toHaveAttribute('aria-checked', 'false');
       expect(screen.getByText(t('tuner.bass.fret12.off'))).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Ouvir Lá' }));
-      expect(tone.playString).toHaveBeenCalledWith(3, 'bass');
+      expect(tone.playString).toHaveBeenCalledWith(3, 'bass', 'open');
     });
 
     it('afina o baixo na 12ª casa (E1 uma oitava acima = 82,41 Hz) na corda 4', async () => {
@@ -454,6 +455,69 @@ describe('TunerScreen', () => {
       await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
       await vi.waitFor(() => expect(sources).toHaveLength(2));
       expect(sources[0]!.stop).toHaveBeenCalled();
+    });
+  });
+  describe('baixo de 5 e 6 cordas', () => {
+    it('mostra o seletor de cordas só no baixo, com alvos acessíveis', async () => {
+      const user = userEvent.setup();
+      setup();
+      expect(screen.queryByRole('group', { name: t('tuner.bass.count.label') })).toBeNull();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      const group = screen.getByRole('group', { name: t('tuner.bass.count.label') });
+      expect(group.querySelectorAll('button')).toHaveLength(3);
+      expect(screen.getByRole('button', { name: t('tuner.instrument.bass4') })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    });
+
+    it('5 cordas: 5 tarraxas, corda 5 = Si, tom na 12ª casa e persistência', async () => {
+      const user = userEvent.setup();
+      const { tone } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass5') }));
+      expect(document.querySelectorAll('.hs-knob')).toHaveLength(5);
+      expect(screen.getByRole('button', { name: '5ª Si' })).toBeInTheDocument();
+      expect(screen.getByText(t('tuner.bass.lowB'))).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Ouvir Si' }));
+      expect(tone.playString).toHaveBeenCalledWith(5, 'bass5', 'twelfth');
+      expect(localStorage.getItem('cifrai.tuner.instrument')).toBe('bass5');
+    });
+
+    it('6 cordas: 6 tarraxas e a escolha volta ao alternar violão/baixo', async () => {
+      const user = userEvent.setup();
+      setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass6') }));
+      expect(document.querySelectorAll('.hs-knob')).toHaveLength(6);
+      expect(screen.getByRole('button', { name: '1ª Dó' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.guitar') }));
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      expect(screen.getByRole('button', { name: t('tuner.instrument.bass6') })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    });
+
+    it('valor antigo "bass" salvo abre o baixo de 4 cordas', () => {
+      localStorage.setItem('cifrai.tuner.instrument', 'bass');
+      setup();
+      expect(screen.getByRole('button', { name: t('tuner.instrument.bass4') })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    });
+
+    it('afina o Si grave (B0) na 12ª casa: 61,74 Hz na corda 5', async () => {
+      const user = userEvent.setup();
+      const { sources } = setup();
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass5') }));
+      await user.click(screen.getByRole('button', { name: t('tuner.start') }));
+      await screen.findByText(t('tuner.rest'));
+      feed(sources[sources.length - 1]!, 61.74);
+      expect(screen.getByText('Corda 5: Si')).toBeInTheDocument();
+      expect(screen.getByText(t('tuner.inTune'), { selector: 'p' })).toBeInTheDocument();
     });
   });
 });

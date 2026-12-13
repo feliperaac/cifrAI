@@ -14,9 +14,12 @@ const POST_X = { left: 152, right: 208 } as const;
 const TONE_X = { left: 122, right: 238 } as const;
 const NUT_Y = 330;
 
-const ROWS: Record<InstrumentId, readonly number[]> = {
-  guitar: [90, 182, 274],
-  bass: [136, 228],
+/** Linhas (y) das tarraxas por lado; o lado com menos tarraxas fica nas linhas de baixo (perto do braço). */
+const ROWS: Record<InstrumentId, { left: readonly number[]; right: readonly number[] }> = {
+  guitar: { left: [90, 182, 274], right: [90, 182, 274] },
+  bass: { left: [136, 228], right: [136, 228] },
+  bass5: { left: [90, 182, 274], right: [182, 274] },
+  bass6: { left: [90, 182, 274], right: [90, 182, 274] },
 };
 
 /**
@@ -39,7 +42,7 @@ const slotsFor = (instrument: InstrumentId): Slot[] => {
   const rows = ROWS[instrument];
   const layout = HEADSTOCK_LAYOUT[instrument];
   const side = (list: readonly number[], s: 'left' | 'right') =>
-    list.map((n, i) => ({ n, side: s, y: rows[i] ?? 0 }));
+    list.map((n, i) => ({ n, side: s, y: rows[s][i] ?? 0 }));
   return [...side(layout.left, 'left'), ...side(layout.right, 'right')];
 };
 
@@ -51,7 +54,7 @@ const BODY =
 function Strings({ slots, instrument }: { slots: Slot[]; instrument: InstrumentId }) {
   // Da mais grave à mais aguda, da esquerda para a direita no cavalete (nut).
   const order = [...slots].sort((a, b) => b.n - a.n);
-  const gap = instrument === 'guitar' ? 8 : 12;
+  const gap = instrument === 'bass' ? 12 : 8;
   return (
     <>
       {order.map((slot, i) => {

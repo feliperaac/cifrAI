@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { MicErrorCode } from '../audio/tuner';
+import { useEffect, useRef, useState } from 'react';
+import type { InstrumentId, MicErrorCode } from '../audio/tuner';
+import { isBassInstrument } from '../audio/tuner/tuning';
 import {
   useReferenceTone as useDefaultReferenceTone,
   type ReferenceToneControls,
@@ -10,7 +11,13 @@ import { tp, t, type MessageKey } from '../i18n';
 import { CentsMeter } from './CentsMeter';
 import { TunerAdvanced } from './TunerAdvanced';
 import { Headstock } from './Headstock';
-import { INSTRUMENT_IDS, instrumentLabel, stringNameOf } from './instruments';
+import {
+  BASS_VARIANTS,
+  FAMILY_IDS,
+  instrumentLabel,
+  stringNameOf,
+  variantLabel,
+} from './instruments';
 import { noteLabel } from './noteLabel';
 import { usePrefersReducedMotion } from './usePrefersReducedMotion';
 import { useTuner, type UseTunerOptions } from './useTuner';
@@ -76,7 +83,11 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
   const [bassHelpOpen, setBassHelpOpen] = useState(false);
   const [toneBlockedTap, setToneBlockedTap] = useState(false);
   const { instrument } = tuner;
-  const isBass = instrument === 'bass';
+  const isBass = isBassInstrument(instrument);
+  const lastBassRef = useRef<InstrumentId>(isBass ? instrument : 'bass');
+  useEffect(() => {
+    if (isBassInstrument(instrument)) lastBassRef.current = instrument;
+  }, [instrument]);
   const listening = tuner.status === 'listening';
   const hasReading = listening && tuner.cents !== null && tuner.note !== null;
 
@@ -127,22 +138,49 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
           {t('tuner.instrument.label')}
         </h2>
         <div className="tuner-segmented">
-          {INSTRUMENT_IDS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              className="tuner-chip"
-              aria-pressed={instrument === id}
-              onClick={() => {
-                if (id === instrument) return;
-                tone.stop();
-                tuner.setInstrument(id);
-              }}
-            >
-              {instrumentLabel(id)}
-            </button>
-          ))}
+          {FAMILY_IDS.map((family) => {
+            const pressed = family === 'bass' ? isBass : !isBass;
+            return (
+              <button
+                key={family}
+                type="button"
+                className="tuner-chip"
+                aria-pressed={pressed}
+                onClick={() => {
+                  if (pressed) return;
+                  tone.stop();
+                  tuner.setInstrument(family === 'bass' ? lastBassRef.current : 'guitar');
+                }}
+              >
+                {instrumentLabel(family)}
+              </button>
+            );
+          })}
         </div>
+        {isBass && (
+          <div
+            role="group"
+            aria-label={t('tuner.bass.count.label')}
+            className="tuner-segmented tuner-segmented--3"
+          >
+            {BASS_VARIANTS.map(({ id, count }) => (
+              <button
+                key={id}
+                type="button"
+                className="tuner-chip"
+                aria-pressed={instrument === id}
+                aria-label={variantLabel(id)}
+                onClick={() => {
+                  if (id === instrument) return;
+                  tone.stop();
+                  tuner.setInstrument(id);
+                }}
+              >
+                {count}
+              </button>
+            ))}
+          </div>
+        )}
         {isBass && (
           <div className="tuner-bass-tip">
             <div className="tuner-bass-tip__row">
@@ -173,6 +211,9 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
               <p className="m-0 text-sm text-muted">
                 {tuner.twelfthFret ? t('tuner.bass.fret12.on') : t('tuner.bass.fret12.off')}
               </p>
+              {instrument !== 'bass' && (
+                <p className="m-0 text-sm text-muted">{t('tuner.bass.lowB')}</p>
+              )}
               {tuner.twelfthFret && (
                 <p className="m-0 text-sm text-muted">{t('tuner.bass.toneNote')}</p>
               )}
@@ -211,6 +252,7 @@ export function TunerScreen({ tunerOptions, useReferenceTone }: TunerScreenProps
               return;
             }
             if (tone.playingString === n && tone.playingInstrument === instrument) tone.stop();
+            else if (isBass) tone.playString(n, instrument, tuner.twelfthFret ? 'twelfth' : 'open');
             else tone.playString(n, instrument);
           }}
         />

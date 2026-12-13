@@ -8,7 +8,7 @@ import {
   type AudioFailure,
 } from '../session';
 import { createReferenceTone } from './referenceTone';
-import type { InstrumentId } from './tuning';
+import type { FretMode, InstrumentId } from './tuning';
 
 export interface ReferenceToneControls {
   /** Corda ativa durante a janela de repetições (violão 1..6, baixo 1..4), ou null. */
@@ -17,7 +17,7 @@ export interface ReferenceToneControls {
   playingInstrument?: InstrumentId | null;
   error: AudioFailure | null;
   /** Chamar direto do onClick/onKeyDown (gesto do usuário). Instrumento padrão: 'guitar'. */
-  playString: (stringNumber: number, instrument?: InstrumentId) => void;
+  playString: (stringNumber: number, instrument?: InstrumentId, fret?: FretMode) => void;
   stop: () => void;
 }
 
@@ -56,9 +56,10 @@ export function useReferenceTone(): ReferenceToneControls {
   }, [tone, setAlive]);
 
   const playString = useCallback(
-    (stringNumber: number, instrument: InstrumentId = 'guitar') => {
+    (stringNumber: number, instrument: InstrumentId = 'guitar', fret: FretMode = 'open') => {
       setError(null);
-      if (tone.play(stringNumber, instrument)) setPlaying({ string: stringNumber, instrument });
+      if (tone.play(stringNumber, instrument, fret))
+        setPlaying({ string: stringNumber, instrument });
     },
     [tone],
   );

@@ -38,7 +38,16 @@ export const STANDARD_STRINGS: readonly GuitarString[] = [40, 45, 50, 55, 59, 64
   }),
 );
 
-export type InstrumentId = 'guitar' | 'bass';
+/**
+ * 'bass' = baixo de 4 cordas (id e comportamento inalterados), 'bass5' = 5 cordas (B0 E1 A1 D2 G2),
+ * 'bass6' = 6 cordas (B0 E1 A1 D2 G2 C3). Numeração do baixo: n..1 da mais grave (n-ésima) à
+ * mais aguda (1ª), como na guitarra; ex.: bass5 = 5ª B0, 4ª E1, 3ª A1, 2ª D2, 1ª G2.
+ */
+export type InstrumentId = 'guitar' | 'bass' | 'bass5' | 'bass6';
+
+export const BASS_INSTRUMENT_IDS: readonly InstrumentId[] = ['bass', 'bass5', 'bass6'];
+/** Baixo de qualquer número de cordas (afinador de 12ª casa, tom 'lowEnd' etc.). */
+export const isBassInstrument = (id: InstrumentId): boolean => BASS_INSTRUMENT_IDS.includes(id);
 
 export interface Instrument {
   id: InstrumentId;
@@ -62,6 +71,8 @@ const buildStrings = (midis: readonly number[]): GuitarString[] =>
  * Instrumentos suportados (afinação padrão, A4 = 440).
  * - guitar: E2 A2 D3 G3 B3 E4 (6ª..1ª); faixa 70..1000 Hz (igual ao padrão do detector).
  * - bass: E1 A1 D2 G2 (4ª..1ª) = 41,20 55,00 73,42 98,00 Hz; detector a partir de 33 Hz.
+ * - bass5: B0 E1 A1 D2 G2 (5ª..1ª); B0 = 30,87 Hz; detector a partir de 25 Hz (janela 5120 a 48 kHz).
+ * - bass6: B0 E1 A1 D2 G2 C3 (6ª..1ª); C3 = 130,81 Hz; mesma faixa do bass5.
  */
 export const INSTRUMENTS: Readonly<Record<InstrumentId, Instrument>> = {
   guitar: { id: 'guitar', strings: STANDARD_STRINGS, minFrequency: 70, maxFrequency: 1000 },
@@ -71,9 +82,23 @@ export const INSTRUMENTS: Readonly<Record<InstrumentId, Instrument>> = {
     minFrequency: 33,
     maxFrequency: 600,
   },
+  bass5: {
+    id: 'bass5',
+    strings: buildStrings([23, 28, 33, 38, 43]),
+    minFrequency: 25,
+    maxFrequency: 600,
+  },
+  bass6: {
+    id: 'bass6',
+    strings: buildStrings([23, 28, 33, 38, 43, 48]),
+    minFrequency: 25,
+    maxFrequency: 600,
+  },
 };
 
 export const BASS_STRINGS: readonly GuitarString[] = INSTRUMENTS.bass.strings;
+export const BASS5_STRINGS: readonly GuitarString[] = INSTRUMENTS.bass5.strings;
+export const BASS6_STRINGS: readonly GuitarString[] = INSTRUMENTS.bass6.strings;
 
 /** 'open' = corda solta; 'twelfth' = corda pressionada na 12ª casa (soa 1 oitava acima, alvo = 2x). */
 export type FretMode = 'open' | 'twelfth';
@@ -152,7 +177,7 @@ export interface TunerState {
 }
 
 export interface TrackerOptions {
-  /** 'auto' ou número da corda (1..6 violão; 1..4 baixo). */
+  /** 'auto' ou número da corda (1..6 violão; baixo 1..4, bass5 1..5, bass6 1..6). */
   target?: 'auto' | number;
   /** Instrumento (padrão: violão). Auto escolhe a corda mais próxima DESTE instrumento. */
   instrument?: InstrumentId;

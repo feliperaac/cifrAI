@@ -78,6 +78,7 @@ export interface BuildAppOptions {
     accessVerifier?: AccessVerifier;
     limits?: AdminLimits;
     loginPerIp?: { max: number; windowMs: number };
+    actionsPerIp?: { max: number; windowMs: number };
     now?: () => number;
   };
   /** Silencia ou redireciona os logs (testes). */
@@ -264,6 +265,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       service,
       accessVerifier,
       ...(a.loginPerIp ? { loginPerIp: a.loginPerIp } : {}),
+      ...(a.actionsPerIp ? { actionsPerIp: a.actionsPerIp } : {}),
     });
   }
 

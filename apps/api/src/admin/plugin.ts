@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { originOf } from '../activity/origin.js';
 import { AppError, errorBody } from '../errors.js';
 import type { AccessVerifier } from './access.js';
+import { registerActionRoutes } from './action-routes.js';
 import { registerReadRoutes } from './read-routes.js';
 import type { AdminAuthService, AdminPrincipal } from './service.js';
 import type { AdminRequestContext } from './types.js';
@@ -41,7 +42,11 @@ export interface AdminPluginOptions {
   /** Presente = toda rota exige `Cf-Access-Jwt-Assertion` valido (obrigatorio em producao). */
   accessVerifier?: AccessVerifier | undefined;
   loginPerIp?: { max: number; windowMs: number };
+  /** Limite por IP das acoes destrutivas (alem do limite por administrador do servico). */
+  actionsPerIp?: { max: number; windowMs: number };
 }
+
+const DEFAULT_ACTIONS_PER_IP = { max: 30, windowMs: 60 * 1000 };
 
 const DEFAULT_LOGIN_PER_IP = { max: 5, windowMs: 15 * 60 * 1000 };
 const rl = (l: { max: number; windowMs: number }) => ({
@@ -201,14 +206,24 @@ export async function adminPlugin(app: FastifyInstance, opts: AdminPluginOptions
     });
   });
 
+  const actor = (req: FastifyRequest) => ({
+    adminId: req.admin.adminId,
+    sessionId: req.admin.sessionId,
+    ctx: adminContext(req),
+  });
+
   registerReadRoutes(app, {
     reads: service.reads,
     authenticate: authenticate as never,
-    actor: (req) => ({
-      adminId: req.admin.adminId,
-      sessionId: req.admin.sessionId,
-      ctx: adminContext(req),
-    }),
+    actor,
     now: service.now,
+  });
+
+  registerActionRoutes(app, {
+    service,
+    authenticate: authenticate as never,
+    requireStepUp: createRequireStepUp(service) as never,
+    actor,
+    ipLimit: opts.actionsPerIp ?? DEFAULT_ACTIONS_PER_IP,
   });
 }

@@ -24,3 +24,24 @@ export function decodeCursor(raw: string, kind: 'uuid' | 'bigint'): Cursor {
   }
   throw new InvalidCursorError();
 }
+
+const SeqCursorSchema = z.object({ s: z.string().regex(/^[1-9]\d{0,15}$/) });
+
+/** Cursor da auditoria (`chain_seq`): opaco ao cliente, revalidado aqui (adulterado = 400, nunca chega ao SQL). */
+export const encodeSeqCursor = (seq: number): string =>
+  Buffer.from(JSON.stringify({ s: String(seq) })).toString('base64url');
+
+export function decodeSeqCursor(raw: string): number {
+  try {
+    const parsed = SeqCursorSchema.safeParse(
+      JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')),
+    );
+    if (parsed.success) {
+      const n = Number(parsed.data.s);
+      if (Number.isSafeInteger(n)) return n;
+    }
+  } catch {
+    // cai no erro abaixo
+  }
+  throw new InvalidCursorError();
+}

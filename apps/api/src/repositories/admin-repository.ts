@@ -1,3 +1,4 @@
+import { createAdminActions } from './admin-action-repository.js';
 import { createAdminReads } from './admin-read-repository.js';
 import { isUniqueViolation } from '../db/errors.js';
 import type { Database } from '../db/postgres.js';
@@ -32,6 +33,7 @@ export function createPostgresAdminStore(db: Database): AdminStore {
   const roleOf = (r: string): 'owner' | 'viewer' => (r === 'viewer' ? 'viewer' : 'owner');
   return {
     ...createAdminReads(db),
+    ...createAdminActions(db),
     getAdmin: (adminId, sessionId, ctx) =>
       db.withTransaction(async (conn): Promise<AdminGetResult> => {
         const r = await conn.query<{ r: BoJson }>(

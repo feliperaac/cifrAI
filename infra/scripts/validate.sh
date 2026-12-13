@@ -237,7 +237,7 @@ db_integracao() {
     api pnpm exec vitest run src/routes/auth.integration.test.ts src/routes/progress.integration.test.ts \
     src/routes/progress-reset.integration.test.ts src/routes/activity.integration.test.ts \
     src/routes/account-deletion.integration.test.ts src/routes/admin.integration.test.ts \
-    src/routes/admin-reads.integration.test.ts
+    src/routes/admin-reads.integration.test.ts src/routes/admin-actions.integration.test.ts
 }
 
 # ---------- pipeline ----------

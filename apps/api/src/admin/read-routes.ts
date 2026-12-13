@@ -1,5 +1,7 @@
 import {
   ADMIN_METRICS_MAX_DAYS,
+  AdminAuditQuerySchema,
+  AdminAuditResponseSchema,
   AdminAuthEventsResponseSchema,
   AdminMetricsQuerySchema,
   AdminMetricsResponseSchema,
@@ -14,7 +16,15 @@ import {
 } from '@cifrai/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { AppError } from '../errors.js';
-import { InvalidCursorError, type AdminReadStore, type BoResult, type ReadActor } from './types.js';
+import { decodeSeqCursor, encodeSeqCursor } from './cursor.js';
+import { refusalError } from './refusal.js';
+import {
+  InvalidCursorError,
+  InvalidRangeError,
+  type AdminReadStore,
+  type BoResult,
+  type ReadActor,
+} from './types.js';
 
 type Guard = (req: FastifyRequest, reply: never) => Promise<void>;
 
@@ -31,12 +41,9 @@ const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 const NOT_FOUND = () => new AppError(404, 'NOT_FOUND', 'Usuario nao encontrado.');
 
-/** Recusa do banco: sessao invalida = 401; qualquer outra (escopo, papel) = 403. */
+/** Recusa do banco (sessao invalida = 401, argumento invalido = 400, o resto = 403): ver `refusalError`. */
 function refuse(code: string): never {
-  if (code === 'SESSION_INVALID') {
-    throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
-  }
-  throw new AppError(403, 'FORBIDDEN', 'Operacao nao permitida.');
+  throw refusalError(code);
 }
 
 async function guarded<T>(run: () => Promise<T>): Promise<T> {
@@ -45,6 +52,9 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
   } catch (err) {
     if (err instanceof InvalidCursorError) {
       throw new AppError(400, 'INVALID_CURSOR', 'Cursor invalido.');
+    }
+    if (err instanceof InvalidRangeError) {
+      throw new AppError(400, 'INVALID_RANGE', 'Intervalo de datas invalido.');
     }
     throw err;
   }
@@ -178,6 +188,28 @@ export function registerReadRoutes(
       }),
   );
 
+  /**
+   * Trilha de auditoria (so leitura; owner ou viewer, sem step-up). `bo_audit_list` confere a sessao e audita a propria leitura
+   * na mesma transacao: NAO chamar `bo_record_read`. Nunca expoe hash da cadeia, sal/digest de PII, IP nem user-agent.
+   */
+  app.get('/audit', { onRequest }, async (req) => {
+    const q = AdminAuditQuerySchema.parse(req.query);
+    const r = await guarded(async () =>
+      reads.auditList(actor(req), {
+        limit: q.limit,
+        beforeSeq: q.cursor ? decodeSeqCursor(q.cursor) : undefined,
+        action: q.action,
+        result: q.result,
+        target: q.target,
+      }),
+    );
+    if (!r.ok) refuse(r.code);
+    return AdminAuditResponseSchema.parse({
+      items: r.items,
+      nextCursor: r.nextSeq === null ? null : encodeSeqCursor(r.nextSeq),
+    });
+  });
+
   /** Agregados sem dado pessoal (sem auditoria de leitura); janela limitada para nao varrer o historico inteiro. */
   app.get('/metrics/daily', { onRequest }, async (req) => {
     const q = AdminMetricsQuerySchema.parse(req.query);
@@ -187,7 +219,7 @@ export function registerReadRoutes(
     if (Number.isNaN(span) || span < 0 || span + 1 > ADMIN_METRICS_MAX_DAYS) {
       throw new AppError(400, 'INVALID_RANGE', 'Intervalo de datas invalido.');
     }
-    const days = await reads.metricsDaily(from, to);
+    const days = await guarded(() => reads.metricsDaily(from, to));
     return AdminMetricsResponseSchema.parse({ from, to, days });
   });
 }

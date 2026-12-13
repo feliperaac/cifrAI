@@ -3,10 +3,12 @@ import { ADMIN_STEPUP_WINDOW_SECONDS } from '@cifrai/shared';
 import { AttemptLimiter } from '../auth/attempt-limiter.js';
 import type { PasswordHasher } from '../auth/password.js';
 import { AppError } from '../errors.js';
+import { IdempotencyCache } from './idempotency.js';
 import { findRecoveryHash } from './recovery.js';
 import { openSecret } from './seal.js';
 import { verifyTotp } from './totp.js';
 import type {
+  AdminActionStore,
   AdminLookup,
   AdminRequestContext,
   AdminReadStore,
@@ -22,12 +24,15 @@ export interface AdminLimits {
   stepUpFailuresPerAdmin: { max: number; windowMs: number };
   /** Requisicoes autenticadas por sessao. */
   apiPerSession: { max: number; windowMs: number };
+  /** Acoes destrutivas por administrador (cada tentativa conta, inclusive recusada). */
+  actionsPerAdmin?: { max: number; windowMs: number };
 }
 
 export const DEFAULT_ADMIN_LIMITS: AdminLimits = {
   loginFailuresPerAccount: { max: 5, windowMs: 15 * 60 * 1000 },
   stepUpFailuresPerAdmin: { max: 5, windowMs: 15 * 60 * 1000 },
   apiPerSession: { max: 120, windowMs: 60 * 1000 },
+  actionsPerAdmin: { max: 10, windowMs: 60 * 1000 },
 };
 
 export interface AdminPrincipal {
@@ -76,9 +81,14 @@ export class AdminAuthService {
   private readonly loginFailures: AttemptLimiter;
   private readonly stepUpFailures: AttemptLimiter;
   readonly sessionLimiter: AttemptLimiter;
+  readonly actionLimiter: AttemptLimiter;
+  /** Acoes destrutivas (reset, desativar, exclusao...); o plugin as expoe so atras de step-up. */
+  readonly actions: AdminActionStore;
+  readonly idempotency: IdempotencyCache;
   constructor(private readonly opts: AdminAuthServiceOptions) {
     this.store = opts.store;
     this.reads = opts.store;
+    this.actions = opts.store;
     this.hasher = opts.hasher;
     this.secret = opts.sessionSecret;
     this.totpKey = opts.totpKey;
@@ -87,6 +97,11 @@ export class AdminAuthService {
     this.loginFailures = new AttemptLimiter({ ...limits.loginFailuresPerAccount, now: this.now });
     this.stepUpFailures = new AttemptLimiter({ ...limits.stepUpFailuresPerAdmin, now: this.now });
     this.sessionLimiter = new AttemptLimiter({ ...limits.apiPerSession, now: this.now });
+    this.actionLimiter = new AttemptLimiter({
+      ...(limits.actionsPerAdmin ?? DEFAULT_ADMIN_LIMITS.actionsPerAdmin!),
+      now: this.now,
+    });
+    this.idempotency = new IdempotencyCache(this.now);
   }
 
   private tokenHash = (token: string): Buffer =>

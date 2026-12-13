@@ -217,3 +217,103 @@ export const AdminMetricsResponseSchema = z.object({
   days: z.array(AdminMetricsDaySchema),
 });
 export type AdminMetricsResponse = z.infer<typeof AdminMetricsResponseSchema>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F1-26.6d: leitura da trilha de auditoria e ações administrativas destrutivas (step-up + motivo + Idempotency-Key).
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const ADMIN_AUDIT_PAGE_DEFAULT = 50;
+export const ADMIN_REASON_MIN = 10;
+export const ADMIN_REASON_MAX = 500;
+/** Janela de `Idempotency-Key`: o servidor guarda a resposta de sucesso por este tempo. */
+export const ADMIN_IDEMPOTENCY_TTL_SECONDS = 24 * 3600;
+/** Cabeçalho obrigatório das ações destrutivas: 8 a 64 caracteres seguros (ex.: UUID). */
+export const AdminIdempotencyKeySchema = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9_-]{8,64}$/,
+    'Idempotency-Key inválida (8 a 64 caracteres: letras, dígitos, _ e -).',
+  );
+
+/** `GET /admin-api/audit`: filtros pelo que o banco indexa de forma útil; o cursor é opaco. */
+export const AdminAuditQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(ADMIN_PAGE_MAX).default(ADMIN_AUDIT_PAGE_DEFAULT),
+    cursor: cursor.optional(),
+    action: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^[a-z][a-z0-9_.]*$/, 'Ação inválida.')
+      .optional(),
+    result: z.enum(['ok', 'denied', 'error']).optional(),
+    target: z.uuid().optional(),
+  })
+  .strict();
+export type AdminAuditQuery = z.infer<typeof AdminAuditQuerySchema>;
+
+/** Sem `prev_hash`/`row_hash`/sal/digest/IP/user-agent: o banco nem devolve esses campos. */
+export const AdminAuditItemSchema = z.object({
+  chainSeq: z.number().int(),
+  occurredAt: z.string(),
+  adminId: z.uuid().nullable(),
+  adminEmail: z.string().nullable(),
+  action: z.string(),
+  targetUserId: z.uuid().nullable(),
+  result: z.enum(['ok', 'denied', 'error']),
+  reason: z.string().nullable(),
+  requestId: z.string().nullable(),
+  code: z.string().nullable(),
+  scope: z.string().nullable(),
+});
+export type AdminAuditItem = z.infer<typeof AdminAuditItemSchema>;
+export const AdminAuditResponseSchema = z.object({
+  items: z.array(AdminAuditItemSchema),
+  nextCursor: z.string().nullable(),
+});
+export type AdminAuditResponse = z.infer<typeof AdminAuditResponseSchema>;
+
+/** Motivo (texto livre auditado): 10 a 500 caracteres após `trim`; o banco reconfere. */
+const reason = z
+  .string()
+  .trim()
+  .min(ADMIN_REASON_MIN, 'Informe o motivo (mínimo de 10 caracteres).')
+  .max(ADMIN_REASON_MAX)
+  .refine(noNul, 'Texto inválido.');
+
+export const AdminActionBodySchema = z.object({ reason }).strict();
+export type AdminActionBody = z.infer<typeof AdminActionBodySchema>;
+
+/** `immediate`: exclusão sem a janela de 7 dias (executada pelo agendador da F1-26.6f). */
+export const AdminScheduleDeletionBodySchema = z
+  .object({ reason, immediate: z.boolean().default(false) })
+  .strict();
+export type AdminScheduleDeletionBody = z.infer<typeof AdminScheduleDeletionBodySchema>;
+
+export const AdminResetIdParamsSchema = z.object({
+  resetId: z.string().regex(/^[1-9]\d{0,14}$/, 'Identificador inválido.'),
+});
+
+export const AdminActionOkSchema = z.object({ ok: z.literal(true) });
+export const AdminRevokeResponseSchema = AdminActionOkSchema.extend({
+  revoked: z.number().int().min(0),
+});
+export const AdminResetProgressResponseSchema = AdminActionOkSchema.extend({
+  resetId: z.number().int(),
+  eventCount: z.number().int(),
+  xpBefore: z.number().int(),
+  progressEpoch: z.number().int(),
+});
+export const AdminUndoResetResponseSchema = AdminActionOkSchema.extend({
+  resetId: z.number().int(),
+  restoredEvents: z.number().int(),
+  orphanEvents: z.number().int(),
+  progressEpoch: z.number().int(),
+  /** O replay das projeções é da F1-26.3; até lá o estado fica marcado como pendente. */
+  rebuildPending: z.boolean(),
+});
+export const AdminScheduleDeletionResponseSchema = AdminActionOkSchema.extend({
+  scheduledFor: z.iso.datetime(),
+  revoked: z.number().int().min(0),
+});

@@ -1,9 +1,11 @@
 import { decodeCursor, encodeCursor } from '../admin/cursor.js';
 import {
   type AdminReadStore,
+  type AuditRow,
   type AuthEventRow,
   type BoResult,
   type CursorPage,
+  InvalidRangeError,
   type MetricsDayRow,
   type ProgressResetRow,
   type ReadActor,
@@ -20,6 +22,25 @@ import type { Database, PoolClient } from '../db/postgres.js';
  * A lista NAO seleciona `last_activity_date`: a view e security_barrier e o subselect correlato rodaria para TODA linha antes
  * do ORDER BY/LIMIT (200 ms com 50 mil usuarios, medido); sem a coluna o plano o descarta (10 ms). So o detalhe a le.
  */
+interface AuditJson {
+  ok: boolean;
+  code?: string;
+  next_cursor?: number | null;
+  items?: {
+    chain_seq: number;
+    occurred_at: string;
+    admin_id: string | null;
+    admin_email: string | null;
+    action: string;
+    target_user_id: string | null;
+    result: 'ok' | 'denied' | 'error';
+    reason: string | null;
+    request_id: string | null;
+    code: string | null;
+    scope: string | null;
+  }[];
+}
+
 /** `to_char` com 6 casas, em UTC: valor do cursor sem perda de precisao. */
 const CURSOR_TS = `'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'`;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -354,29 +375,72 @@ export function createAdminReads(db: Database): AdminReadStore {
       return flatten(r);
     },
 
-    metricsDaily: (from, to) =>
-      db.withConnection(async (conn) => {
-        const r = await conn.query<{
-          day: string;
-          signups: number;
-          active_users: number;
-          xp: number;
-          lessons_completed: number;
-        }>(
-          `SELECT day, signups, active_users, xp, lessons_completed
-             FROM cifrai.admin_v_metrics_daily
-            WHERE day >= $1::date AND day <= $2::date
-            ORDER BY day`,
-          [from, to],
+    async auditList(a, f) {
+      return db.withTransaction(async (conn) => {
+        const r = await conn.query<{ r: AuditJson }>(
+          `SELECT cifrai.bo_audit_list($1::uuid, $2::uuid, $3::integer, $4::bigint, $5::text, $6::text, $7::uuid, $8::text, $9::inet, $10::text) AS r`,
+          [
+            a.adminId,
+            a.sessionId,
+            f.limit,
+            f.beforeSeq ?? null,
+            f.action ?? null,
+            f.result ?? null,
+            f.target ?? null,
+            a.ctx.requestId,
+            a.ctx.ip,
+            a.ctx.userAgent,
+          ],
         );
-        return r.rows.map((x): MetricsDayRow => ({
-          day: x.day,
-          signups: x.signups,
-          activeUsers: x.active_users,
-          xp: x.xp,
-          lessonsCompleted: x.lessons_completed,
+        const j = r.rows[0]?.r;
+        if (!j?.ok) return { ok: false as const, code: j?.code ?? 'UNKNOWN' };
+        const items = (j.items ?? []).map((x): AuditRow => ({
+          chainSeq: x.chain_seq,
+          occurredAt: x.occurred_at,
+          adminId: x.admin_id,
+          adminEmail: x.admin_email,
+          action: x.action,
+          targetUserId: x.target_user_id,
+          result: x.result,
+          reason: x.reason,
+          requestId: x.request_id,
+          code: x.code,
+          scope: x.scope,
         }));
-      }),
+        const next = j.next_cursor;
+        if (next !== null && next !== undefined && !Number.isSafeInteger(next)) {
+          throw new Error('bo_audit_list: cursor fora do inteiro seguro');
+        }
+        return { ok: true as const, items, nextSeq: next ?? null };
+      });
+    },
+
+    async metricsDaily(from, to) {
+      try {
+        return await db.withConnection(async (conn) => {
+          const r = await conn.query<{
+            day: string;
+            signups: number;
+            active_users: number;
+            xp: number;
+            lessons_completed: number;
+          }>(
+            `SELECT day, signups, active_users, xp, lessons_completed FROM cifrai.bo_metrics_daily($1::date, $2::date)`,
+            [from, to],
+          );
+          return r.rows.map((x): MetricsDayRow => ({
+            day: x.day,
+            signups: x.signups,
+            activeUsers: x.active_users,
+            xp: x.xp,
+            lessonsCompleted: x.lessons_completed,
+          }));
+        });
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code === 'CA401') throw new InvalidRangeError();
+        throw err;
+      }
+    },
   };
 
   function flatten<T>(r: BoResult<{ data: T }> | null): BoResult<T> | null {

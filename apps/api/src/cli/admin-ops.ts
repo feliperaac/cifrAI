@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
 import type { DeletionHmacKey } from '../account/executor.js';
-import { loadAdminCliConfig, loadBackofficeDbConfig } from '../admin/config.js';
+import { loadAdminCliConfig, loadBackofficeDbConfig, loadOpsDbConfig } from '../admin/config.js';
 import { createArgon2Hasher } from '../auth/password.js';
 import { createPostgresDatabase } from '../db/postgres.js';
 import { createPostgresAdminOpsStore } from '../repositories/admin-ops-repository.js';
@@ -77,15 +77,18 @@ async function main(): Promise<number> {
   }
 
   let totpKey: Buffer | undefined;
-  let postgres;
+  let opsPg;
+  let boPg;
   let deletionKeys: DeletionHmacKey[] = [];
   try {
     if (cmd === 'reset-totp') {
       const cfg = loadAdminCliConfig(process.env);
       totpKey = cfg.totpKey;
-      postgres = cfg.postgres;
+      opsPg = cfg.ops;
+      boPg = loadBackofficeDbConfig(process.env);
     } else {
-      postgres = loadBackofficeDbConfig(process.env);
+      opsPg = loadOpsDbConfig(process.env);
+      if (cmd === 'reapply-deletions') boPg = loadBackofficeDbConfig(process.env);
     }
     if (cmd === 'reapply-deletions') deletionKeys = loadDeletionKeys(process.env);
   } catch (err) {
@@ -93,14 +96,18 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  const db = createPostgresDatabase(postgres, { applicationName: 'cifrai-admin-ops' });
-  const ops = createPostgresAdminOpsStore(db);
+  // ops: as 6 funcoes so-CLI. backoffice (so leitura): lookup de admin e lista de usuarios; nunca executa as funcoes so-CLI.
+  const opsDb = createPostgresDatabase(opsPg, { applicationName: 'cifrai-admin-ops' });
+  const boDb = boPg
+    ? createPostgresDatabase(boPg, { applicationName: 'cifrai-admin-ops-read' })
+    : undefined;
+  const ops = createPostgresAdminOpsStore(opsDb, boDb);
   const io = terminalIo();
   try {
     if (cmd === 'verify-audit') return await runVerifyAudit(ops, io);
     if (cmd === 'reset-totp' && email && totpKey) {
       const out = await runResetTotp(email, {
-        admin: createPostgresAdminStore(db),
+        admin: createPostgresAdminStore(boDb as typeof opsDb),
         ops,
         hasher: createArgon2Hasher(),
         totpKey,
@@ -121,7 +128,8 @@ async function main(): Promise<number> {
     console.error(`Falha inesperada (${(err as { code?: string }).code ?? 'sem codigo'}).`);
     return 1;
   } finally {
-    await db.close();
+    await opsDb.close();
+    await boDb?.close();
   }
 }
 

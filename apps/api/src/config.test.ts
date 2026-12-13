@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from './config.js';
 
 const valid = {
+  // Em producao (padrao) o agendador e obrigatorio (A1); aqui so o declaramos externo para testar o resto.
+  DELETION_EXECUTOR_EXTERNAL: '1',
+  SCHEDULER_ENABLED: '0',
   PG_PASSWORD: 'p@ss-secreta',
   SESSION_SECRET: 'segredo-de-teste-com-mais-de-32-caracteres',
 };
@@ -44,7 +47,11 @@ describe('loadConfig', () => {
   });
 
   it('aceita DATABASE_URL no lugar de PG_PASSWORD e valida o esquema da URL sem vazar o valor', () => {
-    const rest = { SESSION_SECRET: valid.SESSION_SECRET };
+    const rest = {
+      SESSION_SECRET: valid.SESSION_SECRET,
+      DELETION_EXECUTOR_EXTERNAL: '1',
+      SCHEDULER_ENABLED: '0',
+    };
     const url = 'postgres://cifrai_app:segredo-na-url@db:5432/cifrai';
     expect(loadConfig({ ...rest, DATABASE_URL: url }).postgres.connectionString).toBe(url);
     try {

@@ -53,3 +53,29 @@ export function serializeError(err: unknown): SerializedError {
     .join('\n');
   return out;
 }
+
+/** Remove query string e fragmento de uma URL de requisicao (a busca do admin leva e-mail/nome na query; B2). */
+export function stripQuery(url: string): string {
+  const i = url.search(/[?#]/);
+  return i === -1 ? url : url.slice(0, i);
+}
+
+interface LoggableRequest {
+  method?: string;
+  url?: string;
+  host?: string | undefined;
+  hostname?: string | undefined;
+  ip?: string | undefined;
+  socket?: { remotePort?: number | undefined };
+}
+
+/** Serializer de `req`: mesmos campos do padrao do Fastify, mas com a URL sem query string. */
+export function serializeRequest(req: LoggableRequest): Record<string, unknown> {
+  return {
+    method: req.method,
+    url: stripQuery(req.url ?? ''),
+    host: req.host ?? req.hostname,
+    remoteAddress: req.ip,
+    remotePort: req.socket?.remotePort,
+  };
+}

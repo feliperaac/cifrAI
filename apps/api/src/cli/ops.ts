@@ -124,7 +124,7 @@ export async function reapplyDeletions(
         const id = byHmac.get(h.toString('hex'));
         if (!id) continue;
         try {
-          const r = await ops.reapplyDeletion(id, h, key.version, `cli-${randomUUID()}`);
+          const r = await ops.reapplyDeletion(id, key.secret, key.version, `cli-${randomUUID()}`);
           if (r.ok) summary.reapplied += 1;
           else summary.denied += 1;
         } catch {

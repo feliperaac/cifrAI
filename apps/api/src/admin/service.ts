@@ -32,7 +32,8 @@ export const DEFAULT_ADMIN_LIMITS: AdminLimits = {
   loginFailuresPerAccount: { max: 5, windowMs: 15 * 60 * 1000 },
   stepUpFailuresPerAdmin: { max: 5, windowMs: 15 * 60 * 1000 },
   apiPerSession: { max: 120, windowMs: 60 * 1000 },
-  actionsPerAdmin: { max: 10, windowMs: 60 * 1000 },
+  // ADR-0007 §7: 10 acoes destrutivas por HORA por administrador (B4).
+  actionsPerAdmin: { max: 10, windowMs: 60 * 60 * 1000 },
 };
 
 export interface AdminPrincipal {

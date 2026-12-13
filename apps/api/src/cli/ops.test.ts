@@ -163,7 +163,9 @@ describe('reapply-deletions', () => {
         expect(version).toBe(3);
         return hmacs.filter((h) => ledger.has(h.toString('hex')));
       },
-      reapplyDeletion: async (id) => {
+      reapplyDeletion: async (id, hmacKey, version) => {
+        expect(hmacKey.equals(key.secret)).toBe(true);
+        expect(version).toBe(3);
         applied.push(id);
         if (id === all[REAPPLY_BATCH + 1]) return { ok: false, code: 'USER_NOT_FOUND' };
         if (id === all[REAPPLY_BATCH + 2]) throw new Error('boom');

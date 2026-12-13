@@ -4,7 +4,7 @@ import { buildApp } from '../app.js';
 import type { PasswordHasher } from '../auth/password.js';
 import type { Database } from '../db/postgres.js';
 import { MemoryAdminStore } from '../test-support/memory-admin-store.js';
-import { maskEmail } from './read-routes.js';
+import { maskEmail, truncateReason } from './read-routes.js';
 import { sealSecret } from './seal.js';
 import { hotp, totpStep } from './totp.js';
 import type { UserDetailRow } from './types.js';
@@ -114,6 +114,37 @@ describe('maskEmail', () => {
     expect(maskEmail('joao.silva@dominio.com')).toBe('j***@dominio.com');
     expect(maskEmail('a@b.co')).toBe('a***@b.co');
     expect(maskEmail('sem-arroba')).toBe('***');
+  });
+});
+
+describe('B3: /audit para viewer', () => {
+  it('trunca o motivo', () => {
+    expect(truncateReason(null)).toBeNull();
+    expect(truncateReason('curto')).toBe('curto');
+    expect(truncateReason('chamado 4711: pedido de Fulano de Tal')).toBe('chamado 4711: pedido...');
+  });
+
+  it('mascara o e-mail do admin e trunca reason; sessao viewer', async () => {
+    const s = await setup();
+    const orig = s.store.auditList.bind(s.store);
+    s.store.auditList = async (a, f) => {
+      const r = await orig(a, f);
+      if (!r.ok) return r;
+      return {
+        ...r,
+        items: r.items.map((i) => ({
+          ...i,
+          adminEmail: 'dono@example.invalid',
+          reason: 'chamado 4711: pedido de Fulano de Tal',
+        })),
+      };
+    };
+    const res = await s.get('/audit?limit=5', s.cookie);
+    expect(res.statusCode).toBe(200);
+    const item = res.json().items[0];
+    expect(item.adminEmail).toBe('d***@example.invalid');
+    expect(item.reason).toBe('chamado 4711: pedido...');
+    expect(res.body).not.toContain('Fulano');
   });
 });
 

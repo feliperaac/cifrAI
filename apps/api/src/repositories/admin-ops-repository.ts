@@ -9,7 +9,8 @@ export interface AuditVerification {
   reason: string | null;
 }
 
-/** Rotinas operacionais do back-office (V020), todas por funcoes `bo_*` e a view `admin_v_users`; papel `cifrai_backoffice`. */
+/** Rotinas operacionais do back-office (V020), todas por funcoes `bo_*` e a view `admin_v_users`; as funcoes so-CLI rodam no pool `ops` (`cifrai_backoffice_ops`); a view
+ * `admin_v_users` e lida no pool `reader` (`cifrai_backoffice`, so leitura). */
 export interface AdminOpsStore {
   verifyAudit(requestId: string): Promise<AuditVerification>;
   resetTotp(
@@ -22,15 +23,16 @@ export interface AdminOpsStore {
   listUserIds(afterId: string | null, limit: number): Promise<string[]>;
   /** Subconjunto dos HMACs que consta no ledger para a versao de chave. */
   ledgerMatch(keyVersion: number, hmacs: Buffer[]): Promise<Buffer[]>;
+  /** O HMAC e calculado no banco (M1): recebe a chave, nunca logar parametros. */
   reapplyDeletion(
     userId: string,
-    userHmac: Buffer,
+    hmacKey: Buffer,
     keyVersion: number,
     requestId: string,
   ): Promise<OpsResult>;
 }
 
-export function createPostgresAdminOpsStore(db: Database): AdminOpsStore {
+export function createPostgresAdminOpsStore(db: Database, reader?: Database): AdminOpsStore {
   return {
     verifyAudit: (requestId) =>
       db.withTransaction(async (conn) => {
@@ -59,7 +61,7 @@ export function createPostgresAdminOpsStore(db: Database): AdminOpsStore {
       }),
 
     listUserIds: (afterId, limit) =>
-      db.withConnection(async (conn) => {
+      (reader ?? db).withConnection(async (conn) => {
         const r = await conn.query<{ id: string }>(
           `SELECT v.id FROM cifrai.admin_v_users v
             WHERE ($1::uuid IS NULL OR v.id > $1::uuid)
@@ -78,11 +80,11 @@ export function createPostgresAdminOpsStore(db: Database): AdminOpsStore {
         return r.rows.map((x) => x.m);
       }),
 
-    reapplyDeletion: (userId, userHmac, keyVersion, requestId) =>
+    reapplyDeletion: (userId, hmacKey, keyVersion, requestId) =>
       db.withTransaction(async (conn) => {
         const r = await conn.query<{ r: { ok: boolean; code?: string } }>(
           `SELECT cifrai.bo_reapply_deletion($1::uuid, $2::bytea, $3::smallint, $4) AS r`,
-          [userId, userHmac, keyVersion, requestId],
+          [userId, hmacKey, keyVersion, requestId],
         );
         const o = r.rows[0]?.r;
         return o?.ok ? { ok: true as const } : { ok: false as const, code: o?.code ?? 'UNKNOWN' };

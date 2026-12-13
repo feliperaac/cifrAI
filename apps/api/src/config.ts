@@ -1,6 +1,11 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
-import { loadAdminConfig, type AdminConfig } from './admin/config.js';
+import {
+  loadAdminConfig,
+  loadWorkerConfig,
+  type AdminConfig,
+  type WorkerConfig,
+} from './admin/config.js';
 
 // Variaveis vazias no compose (VAR=) chegam como string vazia; tratamos como ausentes.
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -89,14 +94,29 @@ const envObject = z.object({
   GUEST_CLAIMS_MAX_PER_USER: opt(z.coerce.number().int().min(1).max(100).default(3)),
   SYNC_RATE_PER_USER_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(30)),
   SYNC_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(60)),
-  // Agendador in-process (F1-26.6f): exclusoes vencidas e purga de logs. Desligado por padrao; so com ADMIN_ENABLED=1 e UMA
-  // replica (o lock advisory do Postgres evita execucao dupla, mas o agendador nao foi pensado para varias replicas).
+  // Agendador in-process (F1-26.6f/A1): exclusoes vencidas e purga de logs. Independe do ADMIN_ENABLED; exige
+  // PG_BACKOFFICE_PASSWORD e DELETION_HMAC_KEY. Vazio = ligado em producao, desligado em dev/test. UMA replica (o lock
+  // advisory evita execucao dupla, mas o agendador nao foi pensado para varias).
   SCHEDULER_ENABLED: opt(z.string().default('')),
   SCHEDULER_DELETIONS_INTERVAL_SECONDS: opt(z.coerce.number().int().min(5).max(86400).default(60)),
   SCHEDULER_PURGE_INTERVAL_SECONDS: opt(z.coerce.number().int().min(60).max(604800).default(21600)),
 });
 
 const envSchema = envObject;
+
+const isTrue = (v: string | undefined): boolean =>
+  ['1', 'true', 'yes'].includes((v ?? '').trim().toLowerCase());
+
+export function parseSchedulerMode(
+  raw: string,
+  nodeEnv: 'development' | 'test' | 'production',
+): 'on' | 'off' | 'invalid' {
+  const v = raw.trim().toLowerCase();
+  if (v === '') return nodeEnv === 'production' ? 'on' : 'off';
+  if (['1', 'true', 'yes'].includes(v)) return 'on';
+  if (['0', 'false', 'no'].includes(v)) return 'off';
+  return 'invalid';
+}
 
 const isSet = (v: string | undefined) => v !== undefined && v.trim() !== '';
 
@@ -119,11 +139,14 @@ export interface AppConfig {
   progress: ProgressConfig;
   /** Plugin `/admin-api` (ADR-0007); undefined = desligado (padrao). */
   admin: AdminConfig | undefined;
-  /** Agendador in-process (F1-26.6f); undefined = desligado (padrao). Exige `admin`. */
+  /** Agendador in-process (F1-26.6f/A1); ligado por padrao em producao, independente de `admin`. */
   scheduler: SchedulerConfig | undefined;
 }
 
 export interface SchedulerConfig {
+  /** Credencial do papel de banco do agendador (independente do plugin admin). */
+  postgres: PostgresConfig;
+  deletionHmac: { secret: Buffer; version: number };
   deletionsIntervalMs: number;
   purgeIntervalMs: number;
 }
@@ -193,11 +216,42 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       })
     : { admin: undefined, problems: [] };
   problems.push(...adminResult.problems);
-  const schedulerOn =
-    parsed.success &&
-    ['1', 'true', 'yes'].includes(parsed.data.SCHEDULER_ENABLED.trim().toLowerCase());
-  if (schedulerOn && adminResult.problems.length === 0 && !adminResult.admin) {
-    problems.push('SCHEDULER_ENABLED: exige ADMIN_ENABLED=1 (usa o pool e o HMAC do back-office)');
+  // Agendador (A1): a exclusao pedida pelo titular e a purga de retencao NAO dependem do admin. Em producao o padrao e LIGADO;
+  // desligar la exige declarar que um executor externo (CLI/worker) cuida das exclusoes.
+  let worker: WorkerConfig | undefined;
+  if (parsed.success) {
+    const mode = parseSchedulerMode(parsed.data.SCHEDULER_ENABLED, parsed.data.NODE_ENV);
+    if (mode === 'invalid') {
+      problems.push('SCHEDULER_ENABLED: use 1/true/yes ou 0/false/no (vazio = ligado em producao)');
+    } else if (mode === 'off' && parsed.data.NODE_ENV === 'production') {
+      if (!isTrue(env.DELETION_EXECUTOR_EXTERNAL)) {
+        problems.push(
+          'SCHEDULER_ENABLED: desligado em producao deixa a exclusao de conta sem executor; use um executor externo e declare DELETION_EXECUTOR_EXTERNAL=1',
+        );
+      }
+    } else if (mode === 'on') {
+      if (adminResult.admin) {
+        worker = {
+          postgres: adminResult.admin.postgres,
+          deletionHmac: adminResult.admin.deletionHmac,
+        };
+      } else if (adminResult.problems.length === 0) {
+        const w = loadWorkerConfig(env, {
+          nodeEnv: parsed.data.NODE_ENV,
+          postgres: {
+            connectionString: undefined,
+            host: parsed.data.PG_HOST,
+            port: parsed.data.PG_PORT,
+            database: parsed.data.PG_DATABASE,
+            user: parsed.data.PG_USER,
+            password: undefined,
+            poolMax: parsed.data.PG_POOL_MAX,
+          },
+        });
+        problems.push(...w.problems.map((p) => `agendador: ${p}`));
+        worker = w.worker;
+      }
+    }
   }
   if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
   const e = parsed.data;
@@ -236,8 +290,10 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     },
     admin: adminResult.admin,
     scheduler:
-      schedulerOn && adminResult.admin
+      worker && parsed.success
         ? {
+            postgres: worker.postgres,
+            deletionHmac: worker.deletionHmac,
             deletionsIntervalMs: e.SCHEDULER_DELETIONS_INTERVAL_SECONDS * 1000,
             purgeIntervalMs: e.SCHEDULER_PURGE_INTERVAL_SECONDS * 1000,
           }

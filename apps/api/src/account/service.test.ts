@@ -29,12 +29,16 @@ function setup() {
     verifyDummy: async () => {},
   };
   const google = { sub: 'g-1' };
+  const verifyCalls: Array<{ maxAgeSeconds?: number } | undefined> = [];
   const googleVerifier = {
-    verify: async (c: string) => ({
-      sub: c === 'cred-other' ? 'g-2' : google.sub,
-      email: 'gg@example.invalid',
-      displayName: null,
-    }),
+    verify: async (c: string, o?: { maxAgeSeconds?: number }) => {
+      verifyCalls.push(o);
+      return {
+        sub: c === 'cred-other' ? 'g-2' : google.sub,
+        email: 'gg@example.invalid',
+        displayName: null,
+      };
+    },
   };
   const auth = new AuthService({
     store: mem.store,
@@ -55,6 +59,7 @@ function setup() {
   return {
     ...mem,
     ...activity,
+    verifyCalls,
     auth,
     account,
     advance: (ms: number) => (now = new Date(now.getTime() + ms)),
@@ -165,6 +170,9 @@ describe('AccountService', () => {
       ORIGIN,
     );
     expect(out.immediate).toBe(false);
+    // M4: a prova do Google na exclusao exige ID token com iat de no maximo 5 min.
+    expect(s.verifyCalls.every((o) => o?.maxAgeSeconds === 300)).toBe(true);
+    expect(s.verifyCalls.length).toBeGreaterThan(0);
   });
 
   it('cancelar restaura a conta (login volta); evento deletion_cancelled', async () => {
@@ -185,12 +193,12 @@ describe('AccountService', () => {
     ).resolves.toBeTruthy();
   });
 
-  it('cancelar: senha errada 401; sem exclusao 409; fora da janela, imediata ou do suporte 409', async () => {
+  it('cancelar: senha errada 401; sem exclusao 401 (sem oraculo, B5); fora da janela, imediata ou do suporte 409', async () => {
     const s = setup();
     const issued = await register(s);
     await expect(s.account.cancelDeletion(cancel(), ORIGIN)).rejects.toMatchObject({
-      statusCode: 409,
-      code: 'DELETION_NOT_PENDING',
+      statusCode: 401,
+      code: 'INVALID_CREDENTIALS',
     });
     await s.account.requestDeletion(issued.user, del(), ORIGIN);
     await expect(
@@ -200,6 +208,7 @@ describe('AccountService', () => {
       s.account.cancelDeletion(cancel({ email: 'outra@example.invalid' }), ORIGIN),
     ).rejects.toMatchObject({ statusCode: 401, code: 'INVALID_CREDENTIALS' });
     expect(s.authEvents.filter((e) => e.type === 'login_failed').map((e) => e.reason)).toEqual([
+      'bad_password', // cancelar sem exclusao pendente (B5)
       'bad_password',
       'unknown_email',
     ]);

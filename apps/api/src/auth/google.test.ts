@@ -60,6 +60,18 @@ describe('createGoogleVerifier', () => {
     );
   });
 
+  it('reautenticacao (maxAgeSeconds): aceita iat recente; velho, futuro ou ausente = 401 REAUTH_REQUIRED', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const opts = { maxAgeSeconds: 300 };
+    await expect(fx.verifier.verify(await fx.mint({ iat: now - 120 }), opts)).resolves.toBeTruthy();
+    for (const iat of [now - 3600 + 10, now - 600, now + 120]) {
+      const err = await failure(fx.verifier.verify(await fx.mint({ iat, exp: now + 7200 }), opts));
+      expect(err).toMatchObject({ statusCode: 401, code: 'REAUTH_REQUIRED' });
+    }
+    // Sem a opcao (login), token de 10 min continua valido.
+    await expect(fx.verifier.verify(await fx.mint({ iat: now - 600 }))).resolves.toBeTruthy();
+  });
+
   it('JWT com alg diferente de RS256 e rejeitado (401)', async () => {
     const header = Buffer.from('{"alg":"none"}').toString('base64url');
     const body = Buffer.from('{"sub":"x"}').toString('base64url');

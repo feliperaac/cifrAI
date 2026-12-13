@@ -16,7 +16,8 @@ import { testCatalog } from '../test-support/test-catalog.js';
 const enabled =
   process.env.RUN_DB_TESTS === '1' &&
   Boolean(process.env.PG_MIG_PASSWORD) &&
-  Boolean(process.env.PG_BACKOFFICE_PASSWORD);
+  Boolean(process.env.PG_BACKOFFICE_PASSWORD) &&
+  Boolean(process.env.PG_BACKOFFICE_OPS_PASSWORD);
 
 const EMAIL_PATTERN = 'f1-26-3-%@example.invalid';
 const TZ = 'America/Rio_Branco';
@@ -32,6 +33,7 @@ describe.skipIf(!enabled)(
     let db: Database;
     let mig: pg.Client;
     let bo: pg.Client;
+    let ops: pg.Client;
     let adminId: string;
     let sessionId: string;
     let service: ProgressService;
@@ -60,6 +62,7 @@ describe.skipIf(!enabled)(
       db = createPostgresDatabase(config.postgres);
       mig = await connect('cifrai_mig', process.env.PG_MIG_PASSWORD);
       bo = await connect('cifrai_backoffice', process.env.PG_BACKOFFICE_PASSWORD);
+      ops = await connect('cifrai_backoffice_ops', process.env.PG_BACKOFFICE_OPS_PASSWORD);
       await purge();
       service = new ProgressService({
         store: createPostgresProgressStore(db),
@@ -68,12 +71,12 @@ describe.skipIf(!enabled)(
       });
       const email = `f1-26-3-admin-${randomUUID().slice(0, 8)}@example.invalid`;
       adminId = (
-        await bo.query<{ id: string }>(
+        await ops.query<{ id: string }>(
           `SELECT cifrai.bo_account_create($1, 'argon2-fake', $2) AS id`,
           [email, req()],
         )
       ).rows[0]!.id;
-      await bo.query(`SELECT cifrai.bo_account_activate($1, $2, ARRAY[]::text[], $3)`, [
+      await ops.query(`SELECT cifrai.bo_account_activate($1, $2, ARRAY[]::text[], $3)`, [
         adminId,
         Buffer.from('enc'),
         req(),
@@ -94,7 +97,7 @@ describe.skipIf(!enabled)(
     afterAll(async () => {
       await purge();
       await mig.query(`DELETE FROM admin_accounts WHERE id = $1`, [adminId]);
-      await Promise.all([mig.end(), bo.end()]);
+      await Promise.all([mig.end(), bo.end(), ops.end()]);
       await db.close();
     });
 

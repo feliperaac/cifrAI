@@ -257,8 +257,8 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
     });
     // cancelar de novo: nao ha mais exclusao pendente
     const again = await s.cancel(u.email);
-    expect(again.statusCode).toBe(409);
-    expect(again.json().error.code).toBe('DELETION_NOT_PENDING');
+    expect(again.statusCode).toBe(401);
+    expect(again.json().error.code).toBe('INVALID_CREDENTIALS');
     expect((await s.cancel(u.email, 'errada-123456')).statusCode).toBe(401);
   });
 

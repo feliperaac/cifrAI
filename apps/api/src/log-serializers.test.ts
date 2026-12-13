@@ -98,3 +98,19 @@ describe('logger da app', () => {
     expect(logged).not.toContain(HASH);
   });
 });
+
+describe('serializeRequest / stripQuery (B2)', () => {
+  it('remove query string e fragmento, mantendo o caminho', async () => {
+    const { serializeRequest, stripQuery } = await import('./log-serializers.js');
+    expect(stripQuery('/admin-api/users?q=ana@x.com')).toBe('/admin-api/users');
+    expect(stripQuery('/a/b#frag')).toBe('/a/b');
+    expect(stripQuery('/a/b')).toBe('/a/b');
+    const out = serializeRequest({
+      method: 'GET',
+      url: '/admin-api/audit?target=abc',
+      ip: '1.2.3.4',
+    });
+    expect(out.url).toBe('/admin-api/audit');
+    expect(JSON.stringify(out)).not.toContain('target=');
+  });
+});

@@ -1,5 +1,6 @@
 // F1-26.6f contra o PostgreSQL real: agendador (lock advisory, exclusao vencida, purga), reset-totp, verify-audit e
-// reapply-deletions (V020) com o papel cifrai_backoffice. Roda so com RUN_DB_TESTS=1 E PG_MIG_PASSWORD e PG_BACKOFFICE_PASSWORD
+// reapply-deletions (V020) com o papel cifrai_backoffice_ops (funcoes so-CLI) e cifrai_backoffice (leituras/agendador). Roda so com RUN_DB_TESTS=1 E
+// PG_MIG_PASSWORD, PG_BACKOFFICE_PASSWORD e PG_BACKOFFICE_OPS_PASSWORD
 // (Postgres efemero de `pnpm validate --db`). Dados: so f1-26-6f-*@example.invalid, removidos no fim (admin_audit_log e
 // deletion_ledger sao append-only e ficam: so em banco efemero). A adulteracao da cadeia roda numa transacao que sofre ROLLBACK.
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -26,7 +27,8 @@ import { reapplyDeletions, runResetTotp, runVerifyAudit } from './ops.js';
 const enabled =
   process.env.RUN_DB_TESTS === '1' &&
   Boolean(process.env.PG_MIG_PASSWORD) &&
-  Boolean(process.env.PG_BACKOFFICE_PASSWORD);
+  Boolean(process.env.PG_BACKOFFICE_PASSWORD) &&
+  Boolean(process.env.PG_BACKOFFICE_OPS_PASSWORD);
 
 const USER_PATTERN = 'f1-26-6f-u-%@example.invalid';
 const ADMIN_PATTERN = 'f1-26-6f-adm-%@example.invalid';
@@ -56,9 +58,10 @@ function base32Decode(s: string): Buffer {
 
 describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)', () => {
   let boDb: Database;
+  let opsDb: Database;
   let appDb: Database;
   let mig: pg.Client;
-  const ops = () => createPostgresAdminOpsStore(boDb);
+  const ops = () => createPostgresAdminOpsStore(opsDb, boDb);
   const n = async (sql: string, params: unknown[] = []) =>
     Number(((await mig.query(sql, params)).rows[0] as { n: string }).n);
   const mkUser = async (id: string = randomUUID()) => {
@@ -100,6 +103,12 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
       password: process.env.PG_BACKOFFICE_PASSWORD,
     };
     boDb = createPostgresDatabase({ ...bo, poolMax: 4 });
+    opsDb = createPostgresDatabase({
+      ...bo,
+      user: 'cifrai_backoffice_ops',
+      password: process.env.PG_BACKOFFICE_OPS_PASSWORD,
+      poolMax: 2,
+    });
     appDb = createPostgresDatabase(config.postgres);
     mig = new pg.Client({
       host: config.postgres.host,
@@ -115,6 +124,7 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
     await purge();
     await mig.end();
     await boDb.close();
+    await opsDb.close();
     await appDb.close();
   });
 
@@ -278,7 +288,7 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
 
     it('funcao recusa admin inexistente e argumentos invalidos com auditoria denied', async () => {
       const ghost = randomUUID();
-      const r = await boDb.withTransaction((c) =>
+      const r = await opsDb.withTransaction((c) =>
         c.query(
           `SELECT cifrai.bo_admin_reset_totp($1::uuid, $2::bytea, $3::text[], 'f1-26-6f-ghost') AS r`,
           [ghost, Buffer.from('x'), ['h']],
@@ -289,7 +299,7 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
         code: 'ADMIN_NOT_FOUND',
       });
       const id = await mkAdmin();
-      const bad = await boDb.withTransaction((c) =>
+      const bad = await opsDb.withTransaction((c) =>
         c.query(
           `SELECT cifrai.bo_admin_reset_totp($1::uuid, NULL, '{}'::text[], 'f1-26-6f-bad') AS r`,
           [id],
@@ -413,12 +423,7 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
       const id = await mkUser();
       const other = { secret: randomBytes(32), version: KEY.version };
       expect((await reapplyDeletions(ops(), [other, { ...KEY, version: 62 }])).reapplied).toBe(0);
-      const r = await ops().reapplyDeletion(
-        id,
-        deletionHmac(id, other),
-        other.version,
-        'f1-26-6f-x',
-      );
+      const r = await ops().reapplyDeletion(id, other.secret, other.version, 'f1-26-6f-x');
       expect(r).toEqual({ ok: false, code: 'NOT_IN_LEDGER' });
       expect(await n(`SELECT count(*) AS n FROM users WHERE id = $1::uuid`, [id])).toBe(1);
       expect(
@@ -446,6 +451,19 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
         `SELECT cifrai.bo_reapply_deletion(gen_random_uuid(), repeat('a', 32)::bytea, 1::smallint, 'x')`,
       ]) {
         await expect(appDb.withConnection((c) => c.query(sql))).rejects.toMatchObject({
+          code: '42501',
+        });
+      }
+      for (const sql of [
+        `SELECT cifrai.bo_account_create('f1-26-9-x@example.invalid', 'h', 'x')`,
+        `SELECT cifrai.bo_account_activate(gen_random_uuid(), 'x'::bytea, '{a}', 'x')`,
+        `SELECT cifrai.bo_admin_reset_totp(gen_random_uuid(), 'x'::bytea, '{a}', 'x')`,
+        `SELECT * FROM cifrai.bo_deletion_ledger_match(1::smallint, '{}'::bytea[])`,
+        `SELECT cifrai.bo_reapply_deletion(gen_random_uuid(), repeat('a', 32)::bytea, 1::smallint, 'x')`,
+        `SELECT cifrai.bo_audit_verify('x')`,
+      ]) {
+        // A2: o papel do HTTP/agendador nao executa as 6 funcoes so-CLI
+        await expect(boDb.withConnection((c) => c.query(sql))).rejects.toMatchObject({
           code: '42501',
         });
       }

@@ -10,12 +10,13 @@ import {
   type ActivityLog,
   type RequestOrigin,
 } from '../activity/types.js';
-import type { GoogleVerifier } from '../auth/google.js';
+import { REAUTH_MAX_AGE_SECONDS, type GoogleVerifier } from '../auth/google.js';
 import type { PasswordHasher } from '../auth/password.js';
 import type { AuthStore, ClientKind, UserRecord } from '../auth/types.js';
 import { AppError } from '../errors.js';
 import type { AccountStore } from './types.js';
 
+const REAUTH_FRESH = { maxAgeSeconds: REAUTH_MAX_AGE_SECONDS };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface AccountServiceDeps {
@@ -62,7 +63,7 @@ export class AccountService {
     proof: { password?: string | undefined; credential?: string | undefined },
   ): Promise<boolean> {
     if (proof.credential !== undefined) {
-      const identity = await this.requireGoogle().verify(proof.credential);
+      const identity = await this.requireGoogle().verify(proof.credential, REAUTH_FRESH);
       return Boolean(record?.googleSub) && record?.googleSub === identity.sub;
     }
     const password = (proof.password ?? '').normalize('NFC');
@@ -109,7 +110,7 @@ export class AccountService {
   ): Promise<void> {
     let record: UserRecord | null;
     if (input.credential !== undefined) {
-      const identity = await this.requireGoogle().verify(input.credential);
+      const identity = await this.requireGoogle().verify(input.credential, REAUTH_FRESH);
       record = await this.deps.auth.findUserByGoogleSub(identity.sub);
     } else {
       record = input.email ? await this.deps.auth.findUserByEmail(input.email) : null;
@@ -126,7 +127,15 @@ export class AccountService {
     }
     const result = await this.deps.store.cancelDeletion(record.id, this.now());
     if (result === 'not_pending') {
-      throw new AppError(409, 'DELETION_NOT_PENDING', 'Esta conta nao tem exclusao pendente.');
+      // B5: sem oraculo de "credencial valida": mesma resposta e mesmo rastro de uma prova errada (conta o limite).
+      await this.activity.recordAuthEvent({
+        type: 'login_failed',
+        userId: record.id,
+        reason: 'bad_password',
+        clientKind,
+        ...origin,
+      });
+      throw invalidCredentials();
     }
     if (result === 'not_cancellable') {
       throw new AppError(

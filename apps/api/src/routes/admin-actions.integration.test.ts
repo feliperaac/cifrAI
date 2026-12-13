@@ -23,7 +23,8 @@ import { testCatalog } from '../test-support/test-catalog.js';
 const enabled =
   process.env.RUN_DB_TESTS === '1' &&
   Boolean(process.env.PG_MIG_PASSWORD) &&
-  Boolean(process.env.PG_BACKOFFICE_PASSWORD);
+  Boolean(process.env.PG_BACKOFFICE_PASSWORD) &&
+  Boolean(process.env.PG_BACKOFFICE_OPS_PASSWORD);
 
 const ADMIN_PATTERN = 'f1-26-6d-adm-%@example.invalid';
 const USER_PATTERN = 'f1-26-6d-u-%@example.invalid';
@@ -66,6 +67,7 @@ const base32Decode = (s: string): Buffer => {
 describe.skipIf(!enabled)('admin: acoes destrutivas e auditoria (PostgreSQL real)', () => {
   let appDb: Database;
   let boDb: Database;
+  let opsDb: Database;
   let mig: pg.Client;
   let config: ReturnType<typeof loadConfig>;
   let progress: ProgressService;
@@ -89,6 +91,12 @@ describe.skipIf(!enabled)('admin: acoes destrutivas e auditoria (PostgreSQL real
       user: 'cifrai_backoffice',
       password: process.env.PG_BACKOFFICE_PASSWORD,
     });
+    opsDb = createPostgresDatabase({
+      ...config.postgres,
+      connectionString: undefined,
+      user: 'cifrai_backoffice_ops',
+      password: process.env.PG_BACKOFFICE_OPS_PASSWORD,
+    });
     mig = new pg.Client({
       host: config.postgres.host,
       port: config.postgres.port,
@@ -110,7 +118,7 @@ describe.skipIf(!enabled)('admin: acoes destrutivas e auditoria (PostgreSQL real
   afterAll(async () => {
     await purge();
     await mig.end();
-    await Promise.all([appDb.close(), boDb.close()]);
+    await Promise.all([appDb.close(), boDb.close(), opsDb.close()]);
   });
 
   async function createAdmin() {
@@ -128,7 +136,12 @@ describe.skipIf(!enabled)('admin: acoes destrutivas e auditoria (PostgreSQL real
         if (m) codes = [hotp(base32Decode(m[1]!), totpStep(Date.now()))];
       },
     };
-    const r = await runBootstrap(email, { store, hasher: createArgon2Hasher(), totpKey, io });
+    const r = await runBootstrap(email, {
+      store: createPostgresAdminStore(opsDb),
+      hasher: createArgon2Hasher(),
+      totpKey,
+      io,
+    });
     if (!r.ok) throw new Error('bootstrap falhou');
     const secret = base32Decode(/chave:\s+([A-Z2-7]+)/.exec(printed.join('\n'))![1]!);
     return { email, adminId: r.adminId, secret, store };

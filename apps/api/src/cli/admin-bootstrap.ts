@@ -67,7 +67,7 @@ async function main(): Promise<number> {
     console.error((err as Error).message);
     return 1;
   }
-  const db = createPostgresDatabase(cfg.postgres, { applicationName: 'cifrai-admin-cli' });
+  const db = createPostgresDatabase(cfg.ops, { applicationName: 'cifrai-admin-cli' });
   try {
     const out = await runBootstrap(email, {
       store: createPostgresAdminStore(db),

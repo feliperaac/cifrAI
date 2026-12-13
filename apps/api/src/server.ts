@@ -41,6 +41,11 @@ async function main(): Promise<void> {
   const adminDb = config.admin
     ? createPostgresDatabase(config.admin.postgres, { applicationName: 'cifrai-admin' })
     : undefined;
+  // Pool do agendador (A1): independe do admin; com admin ligado reaproveita o pool do back-office (mesma credencial).
+  const schedulerDb = config.scheduler
+    ? (adminDb ??
+      createPostgresDatabase(config.scheduler.postgres, { applicationName: 'cifrai-scheduler' }))
+    : undefined;
   const app = await buildApp({
     config,
     db,
@@ -51,9 +56,12 @@ async function main(): Promise<void> {
   });
   if (config.admin && adminDb) {
     app.log.info({ origin: config.admin.origin }, 'admin plugin enabled');
-    // Defesa em profundidade: o pool do admin tem de ser o papel do back-office. Banco fora na partida: so avisa.
+  }
+  const roleCheckDb = adminDb ?? schedulerDb;
+  if (roleCheckDb) {
+    // Defesa em profundidade: o pool do admin/agendador tem de ser o papel do back-office. Banco fora na partida: so avisa.
     try {
-      const who = await createPostgresAdminStore(adminDb).currentUser();
+      const who = await createPostgresAdminStore(roleCheckDb).currentUser();
       if (who !== BACKOFFICE_DB_USER) {
         console.error(
           JSON.stringify({ level: 'fatal', msg: 'admin pool is not the back-office role' }),
@@ -69,22 +77,27 @@ async function main(): Promise<void> {
   }
   app.log.info({ contentVersion: catalog.version }, 'content loaded');
 
-  // Agendador (F1-26.6f): desligado por padrao; so com admin ligado e UMA replica (lock advisory evita execucao dupla).
+  // Agendador (F1-26.6f/A1): independe do admin; ligado por padrao em producao. UMA replica (lock advisory evita execucao dupla).
+  if (!config.scheduler) {
+    app.log.warn(
+      'scheduler disabled: account deletions and log purge only run if an external executor does',
+    );
+  }
   const scheduler =
-    config.scheduler && config.admin && adminDb
+    config.scheduler && schedulerDb
       ? new Scheduler(
           [
             deletionsJob(
               new AccountDeletionExecutor(
-                createPostgresDeletionExecutionStore(adminDb),
-                config.admin.deletionHmac,
+                createPostgresDeletionExecutionStore(schedulerDb),
+                config.scheduler.deletionHmac,
                 app.log,
               ),
               config.scheduler.deletionsIntervalMs,
             ),
-            purgeJob(createPostgresLogPurger(adminDb), config.scheduler.purgeIntervalMs),
+            purgeJob(createPostgresLogPurger(schedulerDb), config.scheduler.purgeIntervalMs),
           ],
-          createPostgresJobLock(adminDb),
+          createPostgresJobLock(schedulerDb),
           app.log,
         )
       : undefined;
@@ -101,6 +114,7 @@ async function main(): Promise<void> {
       await app.close();
       await db.close();
       await adminDb?.close();
+      if (schedulerDb && schedulerDb !== adminDb) await schedulerDb.close();
       process.exit(0);
     } catch (err) {
       app.log.error({ err }, 'error during shutdown');

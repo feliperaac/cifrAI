@@ -207,8 +207,9 @@ describe('DELETE /v1/account/deletion', () => {
       email: EMAIL,
       password: PASSWORD,
     });
-    expect(none.statusCode).toBe(409);
-    expect(none.json().error.code).toBe('DELETION_NOT_PENDING');
+    // B5: conta sem exclusao pendente responde como prova errada (sem oraculo de credencial valida).
+    expect(none.statusCode).toBe(401);
+    expect(none.json().error.code).toBe('INVALID_CREDENTIALS');
     await s.call('POST', '/v1/account/deletion', body({ immediate: true }), u.cookie);
     const imm = await s.call('DELETE', '/v1/account/deletion', {
       email: EMAIL,

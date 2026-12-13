@@ -51,6 +51,65 @@ function parseOrigin(raw: string, allowHttp: boolean): string | undefined {
   }
 }
 
+/** HMAC do ledger de exclusao (DELETION_HMAC_KEY + versao); compartilhado pelo plugin admin e pelo agendador. */
+function parseDeletionHmac(
+  env: Env,
+  problems: string[],
+): { secret: Buffer; version: number } | undefined {
+  const rawHmac = val(env, 'DELETION_HMAC_KEY');
+  const hmacKey = rawHmac && !isPlaceholder(rawHmac) ? decodeKey(rawHmac) : undefined;
+  let ok = true;
+  if (!hmacKey || hmacKey.length < 32) {
+    problems.push('DELETION_HMAC_KEY: base64 de pelo menos 32 bytes (openssl rand -base64 32)');
+    ok = false;
+  }
+  const version = Number(val(env, 'DELETION_HMAC_KEY_VERSION') ?? '1');
+  if (!Number.isInteger(version) || version < 1 || version > 32767) {
+    problems.push('DELETION_HMAC_KEY_VERSION: inteiro entre 1 e 32767');
+    ok = false;
+  }
+  return ok && hmacKey ? { secret: hmacKey, version } : undefined;
+}
+
+export interface WorkerConfig {
+  /** Pool do agendador: papel `cifrai_backoffice` (bo_execute_deletion/bo_purge_expired_logs); nunca o ops. */
+  postgres: PostgresConfig;
+  deletionHmac: { secret: Buffer; version: number };
+}
+
+/**
+ * Credenciais minimas do agendador de exclusao/purga (A1), independentes do plugin admin: so a senha do papel de banco e o
+ * HMAC do ledger. Sem TOTP, sessao admin nem Cloudflare.
+ */
+export function loadWorkerConfig(
+  env: Env,
+  ctx: { nodeEnv: 'development' | 'test' | 'production'; postgres: PostgresConfig },
+): { worker: WorkerConfig | undefined; problems: string[] } {
+  const problems: string[] = [];
+  const hmac = parseDeletionHmac(env, problems);
+  const password = val(env, 'PG_BACKOFFICE_PASSWORD');
+  if (!password) problems.push('PG_BACKOFFICE_PASSWORD: obrigatoria para o agendador de exclusao');
+  else if (ctx.nodeEnv === 'production' && isPlaceholder(password)) {
+    problems.push('PG_BACKOFFICE_PASSWORD: placeholder');
+  }
+  if (problems.length > 0 || !hmac || !password) return { worker: undefined, problems };
+  return {
+    worker: {
+      postgres: {
+        connectionString: undefined,
+        host: ctx.postgres.host,
+        port: ctx.postgres.port,
+        database: ctx.postgres.database,
+        user: BACKOFFICE_DB_USER,
+        password,
+        poolMax: 2, // consulta + conexao reservada ao lock advisory
+      },
+      deletionHmac: hmac,
+    },
+    problems,
+  };
+}
+
 /**
  * Plugin admin desligado por padrao (`ADMIN_ENABLED` ausente/0): nada e exigido e nenhuma rota `/admin-api` existe.
  * Ligado, TODAS as protecoes do ADR-0007 sao exigidas na partida; em producao inclui o Cloudflare Access.
@@ -94,15 +153,9 @@ export function loadAdminConfig(
     problems.push('ADMIN_TOTP_KEY: base64 de exatamente 32 bytes (openssl rand -base64 32)');
   }
 
-  const rawHmac = val(env, 'DELETION_HMAC_KEY');
-  const hmacKey = rawHmac && !isPlaceholder(rawHmac) ? decodeKey(rawHmac) : undefined;
-  if (!hmacKey || hmacKey.length < 32) {
-    problems.push('DELETION_HMAC_KEY: base64 de pelo menos 32 bytes (openssl rand -base64 32)');
-  }
-  const version = Number(val(env, 'DELETION_HMAC_KEY_VERSION') ?? '1');
-  if (!Number.isInteger(version) || version < 1 || version > 32767) {
-    problems.push('DELETION_HMAC_KEY_VERSION: inteiro entre 1 e 32767');
-  }
+  const hmac = parseDeletionHmac(env, problems);
+  const hmacKey = hmac?.secret;
+  const version = hmac?.version ?? 1;
 
   const boPassword = val(env, 'PG_BACKOFFICE_PASSWORD');
   if (!boPassword) problems.push('PG_BACKOFFICE_PASSWORD: obrigatoria com ADMIN_ENABLED=1');
@@ -147,17 +200,49 @@ export function loadAdminConfig(
 }
 
 export interface AdminCliConfig {
-  postgres: PostgresConfig;
+  /** Pool do papel `cifrai_backoffice_ops` (so CLI; A2). */
+  ops: PostgresConfig;
   totpKey: Buffer;
 }
 
-/** Banco do back-office para CLIs que nao usam o TOTP (verify-audit, reapply-deletions). */
+/** Papel so-CLI (A2): EXECUTE exclusivo nas funcoes de criacao/ativacao, reset de TOTP, reapply e verificacao de auditoria. */
+export const BACKOFFICE_OPS_DB_USER = 'cifrai_backoffice_ops';
+
+function portOf(env: Env, problems: string[]): number {
+  const port = Number(val(env, 'PG_PORT') ?? '5432');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push('PG_PORT');
+  return port;
+}
+
+/**
+ * Banco do papel ops, lido SO pelas CLIs (nunca pelo processo da API publica). A senha vem de PG_BACKOFFICE_OPS_PASSWORD, que
+ * existe apenas no shell da VM.
+ */
+export function loadOpsDbConfig(env: Env): PostgresConfig {
+  const problems: string[] = [];
+  const password = val(env, 'PG_BACKOFFICE_OPS_PASSWORD');
+  if (!password) problems.push('PG_BACKOFFICE_OPS_PASSWORD (senha do papel cifrai_backoffice_ops)');
+  const port = portOf(env, problems);
+  if (problems.length > 0 || !password) {
+    throw new Error(`Configuracao invalida do CLI admin: ${problems.join(', ')}`);
+  }
+  return {
+    connectionString: undefined,
+    host: val(env, 'PG_HOST') ?? 'localhost',
+    port,
+    database: val(env, 'PG_DATABASE') ?? 'cifrai',
+    user: BACKOFFICE_OPS_DB_USER,
+    password,
+    poolMax: 1,
+  };
+}
+
+/** Banco do `cifrai_backoffice` para as CLIs que ainda leem views/lookup (reset-totp, reapply-deletions). */
 export function loadBackofficeDbConfig(env: Env): PostgresConfig {
   const password = val(env, 'PG_BACKOFFICE_PASSWORD');
-  const port = Number(val(env, 'PG_PORT') ?? '5432');
   const problems: string[] = [];
   if (!password) problems.push('PG_BACKOFFICE_PASSWORD');
-  if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push('PG_PORT');
+  const port = portOf(env, problems);
   if (problems.length > 0 || !password) {
     throw new Error(`Configuracao invalida do CLI admin: ${problems.join(', ')}`);
   }
@@ -172,29 +257,20 @@ export function loadBackofficeDbConfig(env: Env): PostgresConfig {
   };
 }
 
-/** Config minima do CLI (so banco do back-office e chave do TOTP); sem origem, sessao nem Cloudflare. */
+/** Config minima do CLI de criacao/ativacao (papel ops e chave do TOTP); sem origem, sessao nem Cloudflare. */
 export function loadAdminCliConfig(env: Env): AdminCliConfig {
-  const problems: string[] = [];
-  const password = val(env, 'PG_BACKOFFICE_PASSWORD');
-  if (!password) problems.push('PG_BACKOFFICE_PASSWORD');
   const rawTotp = val(env, 'ADMIN_TOTP_KEY');
   const totpKey = rawTotp && !isPlaceholder(rawTotp) ? decodeKey(rawTotp) : undefined;
-  if (!totpKey || totpKey.length !== 32) problems.push('ADMIN_TOTP_KEY (base64 de 32 bytes)');
-  const port = Number(val(env, 'PG_PORT') ?? '5432');
-  if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push('PG_PORT');
-  if (problems.length > 0 || !password || !totpKey) {
-    throw new Error(`Configuracao invalida do CLI admin: ${problems.join(', ')}`);
+  const missing: string[] = [];
+  let ops: PostgresConfig | undefined;
+  try {
+    ops = loadOpsDbConfig(env);
+  } catch (err) {
+    missing.push((err as Error).message.replace('Configuracao invalida do CLI admin: ', ''));
   }
-  return {
-    totpKey,
-    postgres: {
-      connectionString: undefined,
-      host: val(env, 'PG_HOST') ?? 'localhost',
-      port,
-      database: val(env, 'PG_DATABASE') ?? 'cifrai',
-      user: BACKOFFICE_DB_USER,
-      password,
-      poolMax: 1,
-    },
-  };
+  if (!totpKey || totpKey.length !== 32) missing.push('ADMIN_TOTP_KEY (base64 de 32 bytes)');
+  if (missing.length > 0 || !ops || !totpKey) {
+    throw new Error(`Configuracao invalida do CLI admin: ${missing.join(', ')}`);
+  }
+  return { totpKey, ops };
 }

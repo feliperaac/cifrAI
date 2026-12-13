@@ -35,6 +35,13 @@ export function maskEmail(email: string): string {
   return `${email.slice(0, 1)}***${email.slice(at)}`;
 }
 
+/** Viewer ve o motivo so ate este tamanho: costuma levar dado do titular (B3). */
+export const VIEWER_REASON_MAX = 20;
+export function truncateReason(reason: string | null): string | null {
+  if (reason === null || reason.length <= VIEWER_REASON_MAX) return reason;
+  return `${reason.slice(0, VIEWER_REASON_MAX)}...`;
+}
+
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const DAY_MS = 86_400_000;
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -204,8 +211,16 @@ export function registerReadRoutes(
       }),
     );
     if (!r.ok) refuse(r.code);
+    // B3: viewer nao recebe e-mail completo de admin nem o motivo integral; owner ve tudo.
+    const viewer = req.admin.role === 'viewer';
     return AdminAuditResponseSchema.parse({
-      items: r.items,
+      items: viewer
+        ? r.items.map((i) => ({
+            ...i,
+            adminEmail: i.adminEmail === null ? null : maskEmail(i.adminEmail),
+            reason: truncateReason(i.reason),
+          }))
+        : r.items,
       nextCursor: r.nextSeq === null ? null : encodeSeqCursor(r.nextSeq),
     });
   });

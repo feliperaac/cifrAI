@@ -152,10 +152,8 @@ export async function adminPlugin(app: FastifyInstance, opts: AdminPluginOptions
     async (req, reply) => {
       const body = AdminLoginRequestSchema.parse(req.body);
       const issued = await service.login(body, adminContext(req));
-      void reply.setCookie(cookieName, issued.token, {
-        ...cookieBase,
-        expires: issued.absoluteExpiresAt,
-      });
+      // Cookie de sessao (sem expires/maxAge): fechar o navegador encerra; o teto de 8 h vale no servidor (B10).
+      void reply.setCookie(cookieName, issued.token, cookieBase);
       req.log.info('admin.login.ok');
       return AdminLoginResponseSchema.parse({
         csrfToken: issued.csrfToken,

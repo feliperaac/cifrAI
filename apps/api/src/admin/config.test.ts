@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../config.js';
-import { loadAdminCliConfig } from './config.js';
+import { loadAdminCliConfig, loadBackofficeDbConfig, loadOpsDbConfig } from './config.js';
 
 const base = {
+  NODE_ENV: 'development',
   PG_PASSWORD: 'p@ss-secreta',
   SESSION_SECRET: 'segredo-de-teste-com-mais-de-32-caracteres',
 };
@@ -100,26 +101,51 @@ describe('config do plugin admin', () => {
     expect(a.insecureDevCookie).toBe(true);
   });
 
-  it('CLI: exige so a senha do back-office e a chave do TOTP', () => {
+  it('CLI: exige a senha do papel ops e a chave do TOTP', () => {
     const cfg = loadAdminCliConfig({
-      PG_BACKOFFICE_PASSWORD: 'x',
+      PG_BACKOFFICE_OPS_PASSWORD: 'x',
       ADMIN_TOTP_KEY: key32,
       PG_HOST: 'postgres',
     });
-    expect(cfg.postgres.user).toBe('cifrai_backoffice');
-    expect(cfg.postgres.host).toBe('postgres');
-    expect(() => loadAdminCliConfig({ ADMIN_TOTP_KEY: key32 })).toThrow(/PG_BACKOFFICE_PASSWORD/);
+    expect(cfg.ops.user).toBe('cifrai_backoffice_ops');
+    expect(cfg.ops.host).toBe('postgres');
+    expect(() => loadAdminCliConfig({ ADMIN_TOTP_KEY: key32 })).toThrow(
+      /PG_BACKOFFICE_OPS_PASSWORD/,
+    );
+    // a senha do papel do HTTP nao substitui a do ops
+    expect(() =>
+      loadAdminCliConfig({ ADMIN_TOTP_KEY: key32, PG_BACKOFFICE_PASSWORD: 'x' }),
+    ).toThrow(/PG_BACKOFFICE_OPS_PASSWORD/);
+    expect(() => loadOpsDbConfig({})).toThrow(/PG_BACKOFFICE_OPS_PASSWORD/);
+    expect(loadBackofficeDbConfig({ PG_BACKOFFICE_PASSWORD: 'x' }).user).toBe('cifrai_backoffice');
+  });
+
+  it('API publica: nao le nem exige PG_BACKOFFICE_OPS_PASSWORD', () => {
+    expect(JSON.stringify(loadConfig(admin).admin)).not.toContain('cifrai_backoffice_ops');
+    expect(
+      loadConfig({ ...admin, PG_BACKOFFICE_OPS_PASSWORD: 'segredo-ops' }).admin?.postgres.user,
+    ).toBe('cifrai_backoffice');
   });
 });
 
-describe('config do agendador (F1-26.6f)', () => {
-  it('desligado por padrao', () => {
+describe('config do agendador (F1-26.6f, A1)', () => {
+  const worker = {
+    ...base,
+    PG_BACKOFFICE_PASSWORD: 'senha-bo',
+    DELETION_HMAC_KEY: admin.DELETION_HMAC_KEY,
+  };
+  const noAdmin: Record<string, string> = { ...admin };
+  delete noAdmin.ADMIN_ENABLED;
+
+  it('dev/test: desligado por padrao', () => {
     expect(loadConfig({ ...admin }).scheduler).toBeUndefined();
+    expect(loadConfig(base).scheduler).toBeUndefined();
   });
-  it('ligado com admin: intervalos padrao 60 s e 6 h, configuraveis', () => {
-    expect(loadConfig({ ...admin, SCHEDULER_ENABLED: '1' }).scheduler).toEqual({
+  it('ligado com admin: intervalos padrao 60 s e 6 h, configuraveis; reaproveita a credencial do admin', () => {
+    expect(loadConfig({ ...admin, SCHEDULER_ENABLED: '1' }).scheduler).toMatchObject({
       deletionsIntervalMs: 60_000,
       purgeIntervalMs: 21_600_000,
+      postgres: { user: 'cifrai_backoffice', password: 'senha-bo' },
     });
     expect(
       loadConfig({
@@ -128,12 +154,29 @@ describe('config do agendador (F1-26.6f)', () => {
         SCHEDULER_DELETIONS_INTERVAL_SECONDS: '15',
         SCHEDULER_PURGE_INTERVAL_SECONDS: '3600',
       }).scheduler,
-    ).toEqual({ deletionsIntervalMs: 15_000, purgeIntervalMs: 3_600_000 });
+    ).toMatchObject({ deletionsIntervalMs: 15_000, purgeIntervalMs: 3_600_000 });
   });
-  it('exige o admin ligado e intervalos dentro dos limites', () => {
-    const noAdmin: Record<string, string> = { ...admin };
-    delete noAdmin.ADMIN_ENABLED;
-    expect(problems({ ...noAdmin, SCHEDULER_ENABLED: '1' }).join(' ')).toContain(
+  it('A1: funciona SEM ADMIN_ENABLED, com so a senha do papel e o HMAC; sem eles recusa', () => {
+    const sch = loadConfig({ ...worker, SCHEDULER_ENABLED: '1' });
+    expect(sch.admin).toBeUndefined();
+    expect(sch.scheduler?.postgres.user).toBe('cifrai_backoffice');
+    expect(sch.scheduler?.deletionHmac.secret.length).toBeGreaterThanOrEqual(32);
+    const p = problems({ ...base, SCHEDULER_ENABLED: '1' }).join(' ');
+    expect(p).toContain('PG_BACKOFFICE_PASSWORD');
+    expect(p).toContain('DELETION_HMAC_KEY');
+  });
+  it('A1: em producao o padrao e LIGADO (sem ADMIN_ENABLED) e exige as credenciais', () => {
+    const prod = { ...worker, NODE_ENV: 'production' };
+    expect(loadConfig(prod).scheduler).toBeDefined();
+    expect(problems({ ...base, NODE_ENV: 'production' }).join(' ')).toContain('DELETION_HMAC_KEY');
+  });
+  it('A1: em producao, desligar sem declarar executor externo e recusado', () => {
+    const prod = { ...base, NODE_ENV: 'production', SCHEDULER_ENABLED: '0' };
+    expect(problems(prod).join(' ')).toContain('DELETION_EXECUTOR_EXTERNAL');
+    expect(loadConfig({ ...prod, DELETION_EXECUTOR_EXTERNAL: '1' }).scheduler).toBeUndefined();
+  });
+  it('valor invalido e intervalos fora dos limites', () => {
+    expect(problems({ ...worker, SCHEDULER_ENABLED: 'talvez' }).join(' ')).toContain(
       'SCHEDULER_ENABLED',
     );
     expect(

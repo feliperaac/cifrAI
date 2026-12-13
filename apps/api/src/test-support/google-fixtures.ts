@@ -13,6 +13,8 @@ export interface MintOptions {
   iss?: string;
   /** Epoch em segundos; padrao: daqui a 1 hora. */
   exp?: number;
+  /** Epoch em segundos do `iat`; padrao: agora. */
+  iat?: number;
   /** Assina com outra chave (assinatura invalida para o verificador). */
   signWithOtherKey?: boolean;
 }
@@ -43,7 +45,7 @@ export async function createGoogleFixture(clientId = TEST_CLIENT_ID) {
       .setIssuer(o.iss ?? 'https://accounts.google.com')
       .setAudience(o.aud ?? clientId)
       .setSubject(o.sub ?? `g-${randomBytes(8).toString('hex')}`)
-      .setIssuedAt()
+      .setIssuedAt(o.iat)
       .setExpirationTime(o.exp ?? Math.floor(Date.now() / 1000) + 3600);
     return jwt.sign((o.signWithOtherKey ? other : good).privateKey);
   };

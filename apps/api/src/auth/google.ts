@@ -15,8 +15,19 @@ export interface GoogleIdentity {
 
 /** Valida um ID token. Lanca AppError 401 GOOGLE_TOKEN_INVALID ou 503 GOOGLE_UNAVAILABLE. */
 export interface GoogleVerifier {
-  verify(credential: string): Promise<GoogleIdentity>;
+  verify(credential: string, opts?: GoogleVerifyOptions): Promise<GoogleIdentity>;
 }
+
+export interface GoogleVerifyOptions {
+  /**
+   * Reautenticacao (ADR-0007 §8): exige `iat` presente, nao futuro (alem da tolerancia) e com no maximo esta idade.
+   * Token velho => 401 REAUTH_REQUIRED.
+   */
+  maxAgeSeconds?: number;
+}
+
+/** Idade maxima do ID token numa reautenticacao de exclusao de conta (ADR-0007 §8). */
+export const REAUTH_MAX_AGE_SECONDS = 300;
 
 export interface GoogleVerifierOptions {
   clientId: string;
@@ -68,7 +79,7 @@ export function createGoogleVerifier(opts: GoogleVerifierOptions): GoogleVerifie
       cacheMaxAge: 60 * 60 * 1000,
     });
   return {
-    async verify(credential) {
+    async verify(credential, verifyOpts) {
       let payload;
       try {
         ({ payload } = await jwtVerify(credential, getKey, {
@@ -81,7 +92,21 @@ export function createGoogleVerifier(opts: GoogleVerifierOptions): GoogleVerifie
       } catch (err) {
         throw isInfrastructureFailure(err) ? unavailable() : invalid();
       }
-      const { sub, email, email_verified: verified, name } = payload;
+      const { sub, email, email_verified: verified, name, iat } = payload;
+      if (verifyOpts?.maxAgeSeconds !== undefined) {
+        const nowS = Math.floor((opts.now ? opts.now() : new Date()).getTime() / 1000);
+        if (
+          typeof iat !== 'number' ||
+          iat > nowS + CLOCK_TOLERANCE_S ||
+          nowS - iat > verifyOpts.maxAgeSeconds + CLOCK_TOLERANCE_S
+        ) {
+          throw new AppError(
+            401,
+            'REAUTH_REQUIRED',
+            'Confirme novamente com o Google para continuar.',
+          );
+        }
+      }
       if (typeof sub !== 'string' || sub === '' || sub.length > SUB_MAX_LENGTH) throw invalid();
       // Estrito: so o booleano `true` (nao "true", nao ausente).
       if (verified !== true) throw invalid();

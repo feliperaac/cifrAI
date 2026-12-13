@@ -391,6 +391,43 @@ export const messages = {
   'lesson.timer.more': 'Preciso treinar mais',
   'lesson.timer.feedback.done': 'Boa prática!',
   'lesson.timer.feedback.more': 'Sem problema! Treinar de novo ajuda.',
+  'deletion.open': 'Excluir minha conta',
+  'deletion.title': 'Excluir minha conta',
+  'deletion.intro':
+    'Ao excluir, apagamos seu e-mail, nome, data de nascimento, sessões e todo o seu progresso na conta. Isso não tem volta depois da janela de arrependimento.',
+  'deletion.window':
+    'Você tem {days} dias para mudar de ideia: nesse período a conta fica bloqueada e você pode cancelar a exclusão. Passado o prazo, tudo é apagado.',
+  'deletion.local': 'Neste aparelho, o progresso da conta é removido assim que você confirmar.',
+  'deletion.reauth': 'Para confirmar que é você, informe sua senha ou entre com o Google.',
+  'deletion.password': 'Sua senha',
+  'deletion.google': 'Ou confirme com o Google',
+  'deletion.confirmLabel': 'Digite {word} para confirmar',
+  'deletion.confirmHint': 'Em letras maiúsculas, exatamente assim.',
+  'deletion.submit': 'Excluir minha conta',
+  'deletion.cancelAction': 'Voltar',
+  'deletion.error.needProof': 'Informe sua senha ou confirme com o Google.',
+  'deletion.error.word': 'Digite {word} para continuar.',
+  'deletion.error.credentials': 'Senha incorreta. Tente de novo.',
+  'deletion.error.rate': 'Muitas tentativas. Espere um pouco e tente de novo.',
+  'deletion.error.offline': 'Sem conexão. Conecte-se e tente de novo.',
+  'deletion.error.generic': 'Não foi possível excluir agora. Tente de novo em instantes.',
+  'deletion.error.googleToken': 'Não foi possível confirmar com o Google. Tente de novo.',
+  'deletion.scheduled.title': 'Exclusão agendada',
+  'deletion.scheduled.body':
+    'Sua conta será apagada em {date} (horário de Rio Branco). Até lá ela fica bloqueada.',
+  'deletion.scheduled.cancelHint':
+    'Mudou de ideia? Confirme sua senha ou use o Google para cancelar a exclusão.',
+  'deletion.scheduled.cancel': 'Cancelar a exclusão',
+  'deletion.scheduled.cancelled': 'Exclusão cancelada. Sua conta voltou ao normal.',
+  'deletion.scheduled.signIn': 'Entrar',
+  'deletion.scheduled.home': 'Ir para o início',
+  'deletion.scheduled.email': 'E-mail da conta',
+  'deletion.cancel.error.notCancellable':
+    'Esta exclusão não pode mais ser cancelada por aqui. Fale com o suporte.',
+  'deletion.cancel.error.notPending': 'Esta conta não tem exclusão agendada.',
+  'progressReset.notice':
+    'Seu progresso foi reiniciado ou restaurado pelo suporte. Atualizamos os dados deste aparelho.',
+  'progressReset.dismiss': 'Entendi',
   'chord.unknown': 'Acorde não encontrado.',
 } as const;
 

@@ -7,8 +7,14 @@ import {
   ProvidersResponseSchema,
   ReviewDueResponseSchema,
   SyncResponseSchema,
+  DeletionCancelledResponseSchema,
+  DeletionScheduledResponseSchema,
   type AuthSessionResponse,
   type CurriculumResponse,
+  type DeletionCancelRequest,
+  type DeletionCancelledResponse,
+  type DeletionRequest,
+  type DeletionScheduledResponse,
   type GoogleAuthResponse,
   type MeResponse,
   type ProgressResponse,
@@ -26,6 +32,8 @@ export class ApiError extends Error {
     message: string,
     /** `Retry-After` convertido para ms; `null` se o servidor não mandou. */
     readonly retryAfterMs: number | null = null,
+    /** `error.details` da API (ex.: `scheduledFor` do 403 `ACCOUNT_PENDING_DELETION`); valores primitivos. */
+    readonly details: Readonly<Record<string, string | number | boolean>> = {},
   ) {
     super(message);
     this.name = 'ApiError';
@@ -79,6 +87,10 @@ export interface ApiClient {
   /** `ApiError` 401 = sem sessão válida. */
   me(): Promise<MeResponse>;
   curriculum(etag?: string): Promise<{ data: CurriculumResponse; etag: string | null } | null>;
+  /** Exclusão de conta (ADR-0007): exige sessão e reautenticação. 200 com `scheduledFor`. */
+  requestDeletion(input: DeletionRequest): Promise<DeletionScheduledResponse>;
+  /** Cancela a exclusão agendada; sem sessão (a conta em exclusão não tem), reautentica no corpo. */
+  cancelDeletion(input: DeletionCancelRequest): Promise<DeletionCancelledResponse>;
 }
 
 export interface ApiClientOptions {
@@ -99,14 +111,33 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | n
   return Number.isNaN(date) ? null : Math.max(0, date - nowMs);
 }
 
-function readErrorBody(text: string): { code: string; message: string } | null {
+interface ErrorBody {
+  code: string;
+  message: string;
+  details: Record<string, string | number | boolean>;
+}
+
+function readErrorBody(text: string): ErrorBody | null {
   try {
     const body: unknown = JSON.parse(text);
     if (typeof body !== 'object' || body === null || !('error' in body)) return null;
     const error = (body as { error: unknown }).error;
     if (typeof error !== 'object' || error === null) return null;
-    const { code, message } = error as { code?: unknown; message?: unknown };
-    return typeof code === 'string' && typeof message === 'string' ? { code, message } : null;
+    const { code, message, details } = error as {
+      code?: unknown;
+      message?: unknown;
+      details?: unknown;
+    };
+    if (typeof code !== 'string' || typeof message !== 'string') return null;
+    const safe: ErrorBody['details'] = {};
+    if (typeof details === 'object' && details !== null && !Array.isArray(details)) {
+      for (const [key, value] of Object.entries(details)) {
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+          safe[key] = value;
+        }
+      }
+    }
+    return { code, message, details: safe };
   } catch {
     return null;
   }
@@ -124,7 +155,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   async function call<T>(
     path: string,
-    init: { method: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string> },
+    init: {
+      method: 'GET' | 'POST' | 'DELETE';
+      body?: unknown;
+      headers?: Record<string, string>;
+    },
     schema: Parser<T>,
     allowNotModified = false,
     credentials: RequestCredentials = 'same-origin',
@@ -163,6 +198,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         body?.code ?? `HTTP_${response.status}`,
         body?.message ?? response.statusText,
         parseRetryAfter(response.headers.get('retry-after'), now()),
+        body?.details ?? {},
       );
     }
     if (response.status === 204) return { data: undefined as T, response };
@@ -191,7 +227,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   const authCall = async <T>(
     path: string,
-    init: { method: 'GET' | 'POST'; body?: unknown },
+    init: { method: 'GET' | 'POST' | 'DELETE'; body?: unknown },
     schema: Parser<T>,
   ): Promise<T> => {
     const result = await call(path, init, schema, false, 'include');
@@ -218,6 +254,18 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       await authCall('/v1/auth/logout', { method: 'POST' }, noBody);
     },
     me: () => authCall('/v1/auth/me', { method: 'GET' }, MeResponseSchema),
+    requestDeletion: (input) =>
+      authCall(
+        '/v1/account/deletion',
+        { method: 'POST', body: input },
+        DeletionScheduledResponseSchema,
+      ),
+    cancelDeletion: (input) =>
+      authCall(
+        '/v1/account/deletion',
+        { method: 'DELETE', body: input },
+        DeletionCancelledResponseSchema,
+      ),
     sync: (request) => required('/v1/sync', { method: 'POST', body: request }, SyncResponseSchema),
     progress(query = {}) {
       const params = new URLSearchParams();

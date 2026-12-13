@@ -119,6 +119,8 @@ export function fakeApi(
     googleComplete: () => Promise.reject(new Error('fakeApi: googleComplete não configurado')),
     logout: () => Promise.resolve(),
     me: () => Promise.reject(new Error('fakeApi: me não configurado')),
+    requestDeletion: () => Promise.reject(new Error('fakeApi: requestDeletion não configurado')),
+    cancelDeletion: () => Promise.reject(new Error('fakeApi: cancelDeletion não configurado')),
   };
   return api;
 }

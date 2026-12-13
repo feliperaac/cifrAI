@@ -1,6 +1,7 @@
 import { Outlet, useLocation } from 'react-router-dom';
 import { t } from '../i18n';
 import { BottomNav } from './BottomNav';
+import { ProgressResetNotice } from './ProgressResetNotice';
 import { useOpening } from './ui/Opening';
 import { Wordmark } from './ui/Wordmark';
 
@@ -21,6 +22,7 @@ export function AppLayout() {
           <Wordmark />
         </header>
         <BottomNav />
+        <ProgressResetNotice />
         <main id="conteudo" className="flex-1 px-4 pb-24 pt-2 md:px-8 lg:pb-12 lg:pt-8">
           <Outlet />
         </main>

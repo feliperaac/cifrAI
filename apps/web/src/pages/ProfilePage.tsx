@@ -1,4 +1,5 @@
 import { AccountCard } from '../account/AccountCard';
+import { DeleteAccountCard } from '../account/DeleteAccountCard';
 import { PlaceholderPage } from '../components/PlaceholderPage';
 import { FeedbackSoundsToggle } from '../components/FeedbackSoundsToggle';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
@@ -18,6 +19,7 @@ export default function ProfilePage() {
       <GoalPicker />
       <FeedbackSoundsToggle />
       <ThemeSwitcher />
+      <DeleteAccountCard />
     </PlaceholderPage>
   );
 }

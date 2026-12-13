@@ -9,6 +9,7 @@ import type { StoredRecord } from '../progress/eventStore';
 import { ApiError, NetworkError, isAccountBlocked, type ApiClient } from './apiClient';
 import { nextRetryDelayMs, RETRY_AFTER_MAX_MS } from './backoff';
 import type { SessionMode, SessionStore } from './session';
+import { showProgressResetNotice } from './progressNotice';
 import { readSnapshot, snapshotEnvelope } from './snapshotCache';
 import { PROGRESS_RESET_CODE, type ProgressStorage, type Scope } from './types';
 
@@ -333,7 +334,10 @@ export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
       lastState = sent.lastState ?? lastState;
       // ADR-0007: so depois de o servidor confirmar o reset (e guardar os eventos como orfaos) o cache e descartado;
       // sem cache o refreshSnapshot abaixo baixa o estado novo. A UI de aviso e da F1-26.8.
-      if (resetSeen) await storage.resetAccountProgress();
+      if (resetSeen) {
+        await storage.resetAccountProgress();
+        showProgressResetNotice();
+      }
       await refreshSnapshot(lastState, acked, reason);
       attempt = 0;
       backoffUntil = 0;

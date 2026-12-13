@@ -6,6 +6,8 @@ import {
   getSyncRuntime,
   startFreshGuest,
 } from '../sync/runtime';
+import { showProgressResetNotice } from '../sync/progressNotice';
+import { readSnapshot } from '../sync/snapshotCache';
 import { accountStore } from './accountStore';
 
 /**
@@ -14,11 +16,17 @@ import { accountStore } from './accountStore';
  * (o outbox fica; entrar de novo na mesma conta reativa).
  */
 export async function restoreSession(): Promise<void> {
-  const { api, session, engine } = getSyncRuntime();
+  const { api, session, engine, storage } = getSyncRuntime();
   try {
-    const { user } = await api.me();
+    const { user, progressEpoch } = await api.me();
     const result = await session.getState().signIn(user.id);
     if (result.ok) {
+      // ADR-0007: cache de uma época anterior = reset/desfazer do suporte; descarta e baixa o estado novo.
+      const cached = await readSnapshot(storage);
+      if (cached !== null && cached.state.progressEpoch < progressEpoch) {
+        await storage.resetAccountProgress();
+        showProgressResetNotice();
+      }
       accountStore.setState({ phase: 'ready', user });
       await engine.refreshCounts();
       void engine.run('start');

@@ -7,6 +7,8 @@ import { getSyncRuntime } from '../sync/runtime';
 import { AgeFields } from './AgeFields';
 import { ageBand, validateAge, withoutAgeErrors, type AgeErrors } from './ageGate';
 import { authErrorKey } from './authErrors';
+import { DeletionScheduledPanel } from './DeletionScheduledPanel';
+import { scheduledForOf } from './deletionErrors';
 import { GoogleButton } from './GoogleButton';
 import { setGoogleSignup } from './googleSignupStore';
 import { TextField } from './TextField';
@@ -52,6 +54,7 @@ export function AuthPage({ flow }: { flow: Flow }) {
   const [focusTick, setFocusTick] = useState(0);
   const [formError, setFormError] = useState<MessageKey | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scheduled, setScheduled] = useState<{ email: string; scheduledFor: string } | null>(null);
 
   // Foco no primeiro campo inválido depois que os erros foram pintados.
   useEffect(() => {
@@ -89,6 +92,8 @@ export function AuthPage({ flow }: { flow: Flow }) {
       setPassword('');
       await enter(session.user);
     } catch (err) {
+      const scheduledFor = scheduledForOf(err);
+      if (scheduledFor !== null) setScheduled({ email: email.trim(), scheduledFor });
       setFormError(authErrorKey(err, flow));
     } finally {
       setBusy(false);
@@ -107,6 +112,8 @@ export function AuthPage({ flow }: { flow: Flow }) {
         navigate('/cadastro/google');
       }
     } catch (err) {
+      const scheduledFor = scheduledForOf(err);
+      if (scheduledFor !== null) setScheduled({ email: '', scheduledFor });
       setFormError(authErrorKey(err, 'google'));
     } finally {
       setBusy(false);
@@ -114,6 +121,7 @@ export function AuthPage({ flow }: { flow: Flow }) {
   };
 
   if (view !== null) return view;
+  if (scheduled !== null) return <DeletionScheduledPanel {...scheduled} />;
 
   const isLogin = flow === 'login';
   const underage = !isLogin && ageBand(birthDate) === 'under';

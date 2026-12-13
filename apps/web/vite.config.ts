@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
@@ -50,13 +52,25 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,webmanifest}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        // Admin (ADR-0007): fora do precache e do fallback offline. A 2a entrada do Vite fica em /admin/ (dist/admin/**);
+        // chunks/assets proprios do admin devem ter nome com prefixo "admin" (assets/admin*) para casar aqui.
+        globIgnores: ['admin/**', '**/admin/**', '**/assets/admin*'],
+        navigateFallbackDenylist: [/^\/api\//, /^\/admin(\/|$)/, /^\/admin-api(\/|$)/],
         cleanupOutdatedCaches: true,
         skipWaiting: true,
         clientsClaim: true,
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      // 2a entrada: painel admin em /admin/ (ADR-0007), fora do bundle do app e do precache do SW.
+      input: {
+        index: fileURLToPath(new URL('./index.html', import.meta.url)),
+        admin: fileURLToPath(new URL('./admin/index.html', import.meta.url)),
+      },
+    },
+  },
   server: {
     host: '0.0.0.0',
     port: 8080,

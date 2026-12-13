@@ -13,6 +13,10 @@ const GoogleCompletePage = lazy(() =>
   import('../account/GoogleCompletePage').then((m) => ({ default: m.GoogleCompletePage })),
 );
 
+const DeletionScheduledPage = lazy(() =>
+  import('../account/DeletionScheduledPage').then((m) => ({ default: m.DeletionScheduledPage })),
+);
+
 // Só existe em dev: o import dinâmico sai do bundle de produção (import.meta.env.DEV vira false).
 const ChordGalleryPage = import.meta.env.DEV
   ? lazy(() => import('../pages/dev/ChordGalleryPage'))
@@ -40,6 +44,14 @@ export function App() {
           element={
             <Suspense fallback={null}>
               <AuthPage flow="register" />
+            </Suspense>
+          }
+        />
+        <Route
+          path="conta/exclusao-agendada"
+          element={
+            <Suspense fallback={null}>
+              <DeletionScheduledPage />
             </Suspense>
           }
         />

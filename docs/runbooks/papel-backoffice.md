@@ -19,3 +19,12 @@ O script é idempotente (cria ou faz `ALTER ROLE`, reaplica `search_path`/timeou
 
 ## Verificação
 `pnpm validate --db` (etapa `db admin-privileges`). Manual: `\dp cifrai.admin_v_users` mostra `cifrai_backoffice=r/cifrai_mig`; `SELECT has_table_privilege('cifrai_backoffice','cifrai.users','SELECT')` retorna `f`.
+
+## Papel `cifrai_backoffice_ops` (A2, V021; só CLI na VM)
+O `cifrai_backoffice` (API e agendador) **não** tem EXECUTE em `bo_account_create`, `bo_account_activate`, `bo_admin_reset_totp`, `bo_deletion_ledger_match`, `bo_reapply_deletion`, `bo_audit_verify`; só o `cifrai_backoffice_ops` as tem. A senha `PG_BACKOFFICE_OPS_PASSWORD` vive **só no shell da VM** (nunca no `.env` do serviço `api`, nunca no `compose.yaml`).
+```
+export PG_BACKOFFICE_OPS_PASSWORD="$(openssl rand -hex 24)"   # guarde no gerenciador de senhas
+INIT_ENV=production infra/scripts/add-backoffice-ops-role.sh   # idempotente; CIFRAI_COMPOSE como no add-backoffice-role.sh
+# rode o CLI (admin-bootstrap.md) neste mesmo shell e depois: unset PG_BACKOFFICE_OPS_PASSWORD
+```
+**Ordem (qualquer uma serve, desde que feche com os GRANTs):** (a) criar o papel ops antes da V021: a migração concede; (b) migrar V021 antes: rode `add-backoffice-ops-role.sh` depois (concede as 6). Em ambos os casos, `add-backoffice-role.sh` pode rodar a qualquer momento: `lib/backoffice-grants.sql` exclui as 6 funções e as revoga do `cifrai_backoffice`. Conferir: `SELECT has_function_privilege('cifrai_backoffice_ops','cifrai.bo_audit_verify(text)','EXECUTE')` = `t` e o mesmo para `cifrai_backoffice` = `f`. Trocar a senha: rode o script de novo.

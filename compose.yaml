@@ -57,23 +57,27 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}
       CONTENT_DIR: /app/content/units
-      # Suite de administracao (ADR-0007, plugin /admin-api). Desligada por padrao: ADMIN_ENABLED vazio = sem rotas e sem
-      # pool do cifrai_backoffice. Ligada, a API recusa subir sem os segredos abaixo (e, em producao, sem Cloudflare Access).
+      # Suite de administracao (ADR-0007, plugin /admin-api). Desligada por padrao: ADMIN_ENABLED vazio = sem rotas admin.
+      # Ligada, a API recusa subir sem os segredos abaixo (e, em producao, sem Cloudflare Access).
+      # Segredos so-admin (ADMIN_SESSION_SECRET, ADMIN_TOTP_KEY) so entram no container com ADMIN_ENABLED preenchido (A2).
       ADMIN_ENABLED: ${ADMIN_ENABLED:-}
       ADMIN_ORIGIN: ${ADMIN_ORIGIN:-}
-      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-}
-      ADMIN_TOTP_KEY: ${ADMIN_TOTP_KEY:-}
+      ADMIN_SESSION_SECRET: ${ADMIN_ENABLED:+${ADMIN_SESSION_SECRET:-}}
+      ADMIN_TOTP_KEY: ${ADMIN_ENABLED:+${ADMIN_TOTP_KEY:-}}
+      # Agendador de exclusao/purga (A1): NAO depende do admin. Em producao e obrigatorio ter PG_BACKOFFICE_PASSWORD e
+      # DELETION_HMAC_KEY(+_VERSION) abaixo mesmo com ADMIN_ENABLED vazio, senao a API recusa subir (so o papel
+      # cifrai_backoffice; as funcoes so-CLI sao do cifrai_backoffice_ops, cuja senha NUNCA entra aqui).
       DELETION_HMAC_KEY: ${DELETION_HMAC_KEY:-}
       DELETION_HMAC_KEY_VERSION: ${DELETION_HMAC_KEY_VERSION:-1}
       PG_BACKOFFICE_PASSWORD: ${PG_BACKOFFICE_PASSWORD:-}
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
-      # Agendador in-process (exige ADMIN_ENABLED=1; UMA replica). Vazio = desligado; intervalos vazios = padrao da API.
+      # Agendador in-process (UMA replica). Vazio = LIGADO em producao (NODE_ENV ausente vale producao), desligado em dev/test.
+      # Desligar em prod so com executor externo: SCHEDULER_ENABLED=0 e DELETION_EXECUTOR_EXTERNAL=1 (senao a API nao sobe).
       SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-}
+      DELETION_EXECUTOR_EXTERNAL: ${DELETION_EXECUTOR_EXTERNAL:-}
       SCHEDULER_DELETIONS_INTERVAL_SECONDS: ${SCHEDULER_DELETIONS_INTERVAL_SECONDS:-}
       SCHEDULER_PURGE_INTERVAL_SECONDS: ${SCHEDULER_PURGE_INTERVAL_SECONDS:-}
-      # So para o CLI reapply-deletions (ledger de versoes antigas do HMAC); vazio = ausente.
-      DELETION_HMAC_KEY_V1: ${DELETION_HMAC_KEY_V1:-}
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:

@@ -3,6 +3,9 @@
 services:
   postgres:
     ports: !reset []
+    environment:
+      # So no teste efemero: cria o cifrai_backoffice_ops no init. Em dev/prod a senha do ops NAO entra no compose (shell da VM).
+      PG_BACKOFFICE_OPS_PASSWORD: ${PG_BACKOFFICE_OPS_PASSWORD:-}
   api:
     ports: !reset []
   web:

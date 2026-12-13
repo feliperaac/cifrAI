@@ -329,6 +329,87 @@ check(
 await bo.query('ROLLBACK');
 await bo.end();
 
+const mig0 = await connect('cifrai_mig', process.env.PG_MIG_PASSWORD);
+// ---- cifrai_backoffice_ops (V021, A2): papel so-CLI. Senha opcional (PG_BACKOFFICE_OPS_PASSWORD); sem ela so os catalogos.
+{
+  const OPS_PW = process.env.PG_BACKOFFICE_OPS_PASSWORD;
+  const meta = await mig0.query(
+    `SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname = 'cifrai_backoffice_ops'`,
+  );
+  check('papel cifrai_backoffice_ops existe', meta.rows.length === 1);
+  const r = meta.rows[0] ?? {};
+  check(
+    'ops: LOGIN, sem superuser/createrole/createdb/replication/bypassrls',
+    r.rolcanlogin &&
+      !r.rolsuper &&
+      !r.rolcreaterole &&
+      !r.rolcreatedb &&
+      !r.rolreplication &&
+      !r.rolbypassrls,
+    JSON.stringify(r),
+  );
+  const tp = async (t, op) =>
+    (
+      await mig0.query('SELECT has_table_privilege($1, $2, $3) AS p', [
+        'cifrai_backoffice_ops',
+        `cifrai.${t}`,
+        op,
+      ])
+    ).rows[0].p;
+  for (const t of [...ADMIN_TABLES, ...LOG_TABLES, 'users', ...VIEWS]) {
+    for (const op of ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
+      check(`ops sem ${op} em ${t}`, !(await tp(t, op)));
+    }
+  }
+  const fp = async (role, sig) =>
+    (await mig0.query('SELECT has_function_privilege($1, $2, $3) AS p', [role, sig, 'EXECUTE']))
+      .rows[0].p;
+  const OPS_SIGS = [
+    'cifrai.bo_account_create(text,text,text)',
+    'cifrai.bo_account_activate(uuid,bytea,text[],text)',
+    'cifrai.bo_admin_reset_totp(uuid,bytea,text[],text)',
+    'cifrai.bo_deletion_ledger_match(smallint,bytea[])',
+    'cifrai.bo_reapply_deletion(uuid,bytea,smallint,text)',
+    'cifrai.bo_audit_verify(text)',
+  ];
+  for (const sig of OPS_SIGS) {
+    check(
+      `EXECUTE ${sig}: ops sim, backoffice/app/public nao`,
+      (await fp('cifrai_backoffice_ops', sig)) &&
+        !(await fp('cifrai_backoffice', sig)) &&
+        !(await fp('cifrai_app', sig)) &&
+        !(await fp('public', sig)),
+    );
+  }
+  const total = (
+    await mig0.query(
+      `SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'cifrai' AND has_function_privilege('cifrai_backoffice_ops', p.oid, 'EXECUTE')
+          AND p.proowner = (SELECT oid FROM pg_roles WHERE rolname = 'cifrai_mig') AND p.proname LIKE 'bo\\_%'`,
+    )
+  ).rows[0].n;
+  check('ops executa exatamente 6 funcoes bo_*', total === 6, `n=${total}`);
+  const ddl = await mig0.query(
+    `SELECT has_schema_privilege('cifrai_backoffice_ops', 'cifrai', 'CREATE') AS c, has_database_privilege('cifrai_backoffice_ops', current_database(), 'CREATE') AS d`,
+  );
+  check(
+    'ops sem CREATE no schema cifrai nem no banco',
+    !ddl.rows[0].c && !ddl.rows[0].d,
+    JSON.stringify(ddl.rows[0]),
+  );
+  if (OPS_PW) {
+    const ops = await connect('cifrai_backoffice_ops', OPS_PW);
+    await ops.query('BEGIN');
+    await expectErr(ops, 'ops: DDL negado', 'CREATE TABLE cifrai.ops_hack (x int)', [], '42501');
+    await expectErr(ops, 'ops: lo_create negado', 'SELECT lo_create(0)', [], '42501');
+    await expectErr(ops, 'ops: SELECT users negado', 'SELECT id FROM users LIMIT 1', [], '42501');
+    await ops.query('ROLLBACK');
+    await ops.end();
+  } else {
+    console.log('AVISO: PG_BACKOFFICE_OPS_PASSWORD ausente; ops so verificado pelos catalogos');
+  }
+}
+
 // ---- cifrai_mig: nem o dono altera a auditoria; hash encadeado
 const mig = await connect('cifrai_mig', process.env.PG_MIG_PASSWORD);
 await mig.query('BEGIN');
@@ -421,4 +502,5 @@ const left = (
 ).rows[0].n;
 check('rollback nao deixou linhas de teste na auditoria', left === 0, `n=${left}`);
 await mig.end();
+await mig0.end();
 process.exit(failed ? 1 : 0);

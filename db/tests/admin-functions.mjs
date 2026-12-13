@@ -43,6 +43,22 @@ const num = async (c, sql, params = []) => Number((await one(c, sql, params)).n)
 const mig = await connect('cifrai_mig', process.env.PG_MIG_PASSWORD);
 const bo = await connect('cifrai_backoffice', process.env.PG_BACKOFFICE_PASSWORD);
 const app = await connect('cifrai_app', process.env.PGPASSWORD);
+// V021 (A2): funcoes so-CLI sao do cifrai_backoffice_ops (senha so no shell/ambiente de teste). Sem ela o teste nao roda:
+// chamar como cifrai_mig nao reproduz o papel (o gatilho de auditoria depende do chamador).
+const OPS_PW = process.env.PG_BACKOFFICE_OPS_PASSWORD;
+if (!OPS_PW) {
+  console.log('FAIL defina PG_BACKOFFICE_OPS_PASSWORD (papel cifrai_backoffice_ops, V021)');
+  process.exit(1);
+}
+const ops = await connect('cifrai_backoffice_ops', OPS_PW);
+const OPS_FNS = [
+  'bo_account_create',
+  'bo_account_activate',
+  'bo_admin_reset_totp',
+  'bo_deletion_ledger_match',
+  'bo_reapply_deletion',
+  'bo_audit_verify',
+];
 
 const TAG = `f1-26-2-${randomUUID().slice(0, 8)}`;
 const email = (n) => `${TAG}-${n}@example.invalid`;
@@ -107,7 +123,8 @@ const mkProgress = async (userId, events = 3, xp = 120) => {
 // ---- chamadas ao back-office
 const boCall = async (fn, args) => {
   const ph = args.map((_, i) => `$${i + 1}`).join(', ');
-  return (await bo.query(`SELECT cifrai.${fn}(${ph}) AS r`, args)).rows[0].r;
+  const client = OPS_FNS.includes(fn) ? ops : bo;
+  return (await client.query(`SELECT cifrai.${fn}(${ph}) AS r`, args)).rows[0].r;
 };
 const act = (fn, adminId, sessionId, target, reason = REASON, extra = []) =>
   boCall(fn, [adminId, sessionId, target, reason, req(), IP, UA, ...extra]);
@@ -143,17 +160,39 @@ try {
   const priv = async (c, role, sig) =>
     (await c.query('SELECT has_function_privilege($1, $2, $3) AS p', [role, sig, 'EXECUTE']))
       .rows[0].p;
+  const opsRoleExists =
+    (await num(
+      mig,
+      `SELECT count(*) AS n FROM pg_roles WHERE rolname = 'cifrai_backoffice_ops'`,
+    )) === 1;
+  check(
+    'papel cifrai_backoffice_ops existe (infra) e nao e superusuario',
+    opsRoleExists &&
+      !(
+        await one(
+          mig,
+          `SELECT rolsuper OR rolcreaterole OR rolcreatedb AS x FROM pg_roles WHERE rolname = 'cifrai_backoffice_ops'`,
+        )
+      ).x,
+  );
+  check(
+    `as ${OPS_FNS.length} funcoes so-CLI existem`,
+    OPS_FNS.every((n) => boFns.some((f) => f.proname === n)),
+  );
   for (const f of boFns) {
+    const cli = OPS_FNS.includes(f.proname);
     const ok =
-      (await priv(mig, 'cifrai_backoffice', f.sig)) &&
+      (await priv(mig, 'cifrai_backoffice', f.sig)) === !cli &&
+      (await priv(mig, 'cifrai_backoffice_ops', f.sig)) === cli &&
       !(await priv(mig, 'cifrai_app', f.sig)) &&
       !(await priv(mig, 'public', f.sig));
-    check(`EXECUTE so do backoffice: ${f.sig}`, ok);
+    check(`EXECUTE ${cli ? 'so do ops (CLI)' : 'so do backoffice (API)'}: ${f.sig}`, ok);
   }
   for (const f of syncFns) {
     const ok =
       (await priv(mig, 'cifrai_app', f.sig)) &&
       !(await priv(mig, 'cifrai_backoffice', f.sig)) &&
+      !(await priv(mig, 'cifrai_backoffice_ops', f.sig)) &&
       !(await priv(mig, 'public', f.sig));
     check(`EXECUTE so do app: ${f.sig}`, ok);
   }
@@ -161,6 +200,7 @@ try {
     const ok =
       !(await priv(mig, 'cifrai_app', f.sig)) &&
       !(await priv(mig, 'cifrai_backoffice', f.sig)) &&
+      !(await priv(mig, 'cifrai_backoffice_ops', f.sig)) &&
       !(await priv(mig, 'public', f.sig));
     check(`EXECUTE de ninguem (auxiliar interna): ${f.sig}`, ok);
   }
@@ -1720,6 +1760,209 @@ try {
   );
 
   // =====================================================================================================================
+  // 7b. V021: papel so-CLI (A2), reaplicacao amarrada ao user_id (M1), cancelar exclusao sem reativar conta desativada (B1)
+  // =====================================================================================================================
+  // HMAC em SQL = HMAC do Node (chaves curtas, no limite do bloco, maiores que o bloco, vetor RFC 4231 caso 2).
+  for (const [label, key, msg] of [
+    ['16 bytes', Buffer.alloc(16, 7), 'a1b2'],
+    ['32 bytes', Buffer.alloc(32, 9), randomUUID()],
+    ['64 bytes', Buffer.alloc(64, 0xff), randomUUID()],
+    ['65 bytes', Buffer.alloc(65, 3), randomUUID()],
+    ['100 bytes', Buffer.alloc(100, 0xa5), 'x'.repeat(200)],
+    ['RFC 4231 #2', Buffer.from('Jefe'), 'what do ya want for nothing?'],
+  ]) {
+    const got = (
+      await one(mig, 'SELECT cifrai.int_hmac_sha256($1::bytea, convert_to($2, $3)) AS h', [
+        key,
+        msg,
+        'UTF8',
+      ])
+    ).h;
+    check(
+      `int_hmac_sha256 == HMAC-SHA256 do Node (${label})`,
+      Buffer.compare(got, createHmac('sha256', key).update(msg).digest()) === 0,
+    );
+  }
+  check(
+    'int_hmac_sha256: vetor RFC 4231 #2 (5bdcc146...)',
+    (
+      await one(
+        mig,
+        `SELECT encode(cifrai.int_hmac_sha256('Jefe'::bytea, 'what do ya want for nothing?'::bytea), 'hex') AS h`,
+      )
+    ).h === '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843',
+  );
+
+  {
+    for (const [fn, args] of [
+      ['bo_account_create', ['x@example.invalid', 'h', 'r']],
+      ['bo_account_activate', [randomUUID(), Buffer.from('e'), [], 'r']],
+      ['bo_admin_reset_totp', [randomUUID(), Buffer.from('e'), ['h'], 'r']],
+      ['bo_deletion_ledger_match', [1, [Buffer.alloc(32)]]],
+      ['bo_reapply_deletion', [randomUUID(), Buffer.alloc(32), 1, 'r']],
+      ['bo_audit_verify', ['r']],
+    ]) {
+      const ph = args.map((_, i) => `$${i + 1}`).join(', ');
+      await expectErr(
+        bo,
+        `backoffice (API) sem EXECUTE em ${fn}`,
+        `SELECT cifrai.${fn}(${ph})`,
+        args,
+        '42501',
+      );
+    }
+    for (const [fn, args] of [
+      ['bo_execute_deletion', [randomUUID(), Buffer.alloc(32), 1, 'r']],
+      ['bo_purge_expired_logs', ['r']],
+      ['bo_login_lookup', ['a@b.c']],
+    ]) {
+      const ph = args.map((_, i) => `$${i + 1}`).join(', ');
+      await expectErr(
+        ops,
+        `ops (CLI) sem EXECUTE em ${fn}`,
+        `SELECT cifrai.${fn}(${ph})`,
+        args,
+        '42501',
+      );
+    }
+    await expectErr(
+      ops,
+      'ops sem SELECT nas views de PII',
+      'SELECT id FROM cifrai.admin_v_users LIMIT 1',
+      [],
+      '42501',
+    );
+    await expectErr(
+      ops,
+      'ops sem SELECT em admin_accounts',
+      'SELECT password_hash FROM cifrai.admin_accounts',
+      [],
+      '42501',
+    );
+    await expectErr(
+      ops,
+      'ops sem SELECT em deletion_ledger',
+      'SELECT user_hmac FROM cifrai.deletion_ledger',
+      [],
+      '42501',
+    );
+    await expectErr(
+      ops,
+      'ops sem DML em users',
+      "UPDATE cifrai.users SET display_name = 'x'",
+      [],
+      '42501',
+    );
+    await expectErr(ops, 'ops sem DDL', 'CREATE TABLE cifrai.zz_ops_ddl (a int)', [], '42501');
+  }
+  check(
+    'ops: bo_audit_verify roda e a cadeia esta integra',
+    (await boCall('bo_audit_verify', [req()])).ok === true,
+  );
+
+  // M1
+  const KEY = Buffer.alloc(32, 0x5a);
+  const hmacOf = (id, key = KEY) => createHmac('sha256', key).update(id.toLowerCase()).digest();
+  const rA = await mkUser('reapply-a');
+  const rB = await mkUser('reapply-b');
+  created.users.push(rA, rB);
+  await mkProgress(rA, 2, 50);
+  await mig.query(
+    `INSERT INTO deletion_ledger (user_hmac, hmac_key_version, requested_at, scheduled_for, source) VALUES ($1, 1, now(), now(), 'self')
+     ON CONFLICT DO NOTHING`,
+    [hmacOf(rA)],
+  );
+  const m1 = (
+    await ops.query(
+      'SELECT m FROM cifrai.bo_deletion_ledger_match($1::smallint, $2::bytea[]) AS m',
+      [1, [hmacOf(rA), hmacOf(rB)]],
+    )
+  ).rows.map((r) => r.m);
+  check(
+    'ledger_match devolve so o HMAC presente',
+    m1.length === 1 && Buffer.compare(m1[0], hmacOf(rA)) === 0,
+  );
+  await expectErr(
+    ops,
+    'reapply com chave curta: CA301',
+    'SELECT cifrai.bo_reapply_deletion($1, $2, 1::smallint, $3)',
+    [rA, Buffer.alloc(8), req()],
+    'CA301',
+  );
+  const denyWhere = `action = 'system.reapply_deletion' AND result = 'denied' AND target_user_id = $1`;
+  const denyBefore = (await auditRows(denyWhere, [rB])).length;
+  const rBad = await boCall('bo_reapply_deletion', [rB, KEY, 1, req()]);
+  check(
+    'M1: HMAC valido de OUTRO usuario no ledger nao apaga a conta B (NOT_IN_LEDGER)',
+    rBad.code === 'NOT_IN_LEDGER' &&
+      (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [rB])) === 1,
+    JSON.stringify(rBad),
+  );
+  const denyAudit = await auditRows(denyWhere, [rB]);
+  check(
+    'M1: a recusa foi auditada (denied, alvo B, code NOT_IN_LEDGER)',
+    denyAudit.length === denyBefore + 1 && denyAudit.at(-1).details.code === 'NOT_IN_LEDGER',
+    JSON.stringify(denyAudit.at(-1)),
+  );
+  const rWrongKey = await boCall('bo_reapply_deletion', [rA, Buffer.alloc(32, 0x11), 1, req()]);
+  check(
+    'M1: chave errada para a conta A tambem e recusada (A intacta)',
+    rWrongKey.code === 'NOT_IN_LEDGER' &&
+      (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [rA])) === 1,
+  );
+  const rWrongVer = await boCall('bo_reapply_deletion', [rA, KEY, 2, req()]);
+  check('M1: versao de chave sem ledger e recusada', rWrongVer.code === 'NOT_IN_LEDGER');
+  const rOk = await boCall('bo_reapply_deletion', [rA, KEY, 1, req()]);
+  check(
+    'M1: par casado (A + chave) reaplica a exclusao: A removida, B intacta',
+    rOk.ok === true &&
+      (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [rA])) === 0 &&
+      (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [rB])) === 1,
+    JSON.stringify(rOk),
+  );
+  check(
+    'M1: reapply ok auditada (system.reapply_deletion, ok)',
+    (
+      await auditRows(
+        `action = 'system.reapply_deletion' AND result = 'ok' AND target_user_id = $1`,
+        [rA],
+      )
+    ).length >= 1,
+  );
+  const rGone = await boCall('bo_reapply_deletion', [rA, KEY, 1, req()]);
+  check('M1: reapply de conta ja removida: USER_NOT_FOUND', rGone.code === 'USER_NOT_FOUND');
+
+  // B1: desativada por outro motivo, agendada e cancelada continua desativada; a ativa volta ativa.
+  const bAbuse = await mkUser('b1-abuse');
+  created.users.push(bAbuse);
+  await mig.query(`UPDATE users SET disabled_at = now() - interval '2 days' WHERE id = $1`, [
+    bAbuse,
+  ]);
+  check(
+    'B1: agendar exclusao de conta ja desativada',
+    (await act('bo_schedule_deletion', adminId, sidOk, bAbuse)).ok === true,
+  );
+  check(
+    'B1: cancelar exclusao NAO reativa conta desativada por outro motivo',
+    (await act('bo_cancel_deletion', adminId, sidOk, bAbuse)).ok === true &&
+      (
+        await one(
+          mig,
+          'SELECT disabled_at IS NOT NULL AND deletion_scheduled_for IS NULL AND deletion_requested_at IS NULL AND deletion_source IS NULL AS ok FROM users WHERE id = $1',
+          [bAbuse],
+        )
+      ).ok,
+  );
+  const bPlain = await mkUser('b1-plain');
+  created.users.push(bPlain);
+  await act('bo_schedule_deletion', adminId, sidOk, bPlain);
+  await act('bo_cancel_deletion', adminId, sidOk, bPlain);
+  check(
+    'B1: conta ativa agendada e cancelada volta ativa',
+    (await one(mig, 'SELECT disabled_at IS NULL AS ok FROM users WHERE id = $1', [bPlain])).ok,
+  );
+
+  // =====================================================================================================================
   // 8. Cadeia de hash inteira (inclui linhas expurgadas) e ausencia de dado pessoal
   // =====================================================================================================================
   const chain = (
@@ -1767,5 +2010,6 @@ try {
   await mig.end();
   await bo.end();
   await app.end();
+  await ops.end();
 }
 process.exit(failed ? 1 : 0);

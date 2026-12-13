@@ -91,3 +91,28 @@ SQL
 else
   echo "AVISO: PG_BACKOFFICE_PASSWORD vazio; cifrai_backoffice nao criado (use infra/scripts/add-backoffice-role.sh)." >&2
 fi
+
+# cifrai_backoffice_ops (A2/V021, so CLI): a senha normalmente NAO esta no ambiente do postgres (vive so no shell da VM; use
+# infra/scripts/add-backoffice-ops-role.sh). Este bloco serve a ambientes efemeros (validate --db) que a injetam no init.
+OPS_PW="${PG_BACKOFFICE_OPS_PASSWORD:-}"
+if [ -n "$OPS_PW" ]; then
+  if [ "${INIT_ENV:-}" = "production" ]; then
+    case "$OPS_PW" in
+      [Cc][Hh][Aa][Nn][Gg][Ee]_[Mm][Ee]* | dev_*)
+        echo "ERRO: INIT_ENV=production e PG_BACKOFFICE_OPS_PASSWORD e um placeholder (CHANGE_ME*/dev_*)." >&2
+        exit 1
+        ;;
+    esac
+  fi
+  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+\getenv ops_pw PG_BACKOFFICE_OPS_PASSWORD
+CREATE ROLE cifrai_backoffice_ops LOGIN PASSWORD :'ops_pw'
+  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+ALTER ROLE cifrai_backoffice_ops SET search_path = cifrai;
+ALTER ROLE cifrai_backoffice_ops SET timezone = 'UTC';
+ALTER ROLE cifrai_backoffice_ops SET statement_timeout = '30s';
+ALTER ROLE cifrai_backoffice_ops SET lock_timeout = '5s';
+ALTER ROLE cifrai_backoffice_ops SET idle_in_transaction_session_timeout = '30s';
+SQL
+  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname cifrai -f /docker-entrypoint-initdb.d/lib/backoffice-ops-grants.sql
+fi

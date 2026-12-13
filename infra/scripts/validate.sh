@@ -182,11 +182,12 @@ db_ambiente() {
   : "${DB_MIG_PW:=$(openssl rand -hex 16)}"
   : "${DB_APP_PW:=$(openssl rand -hex 16)}"
   : "${DB_BO_PW:=$(openssl rand -hex 16)}"
-  export DB_ADMIN_PW DB_MIG_PW DB_APP_PW DB_BO_PW
+  : "${DB_OPS_PW:=$(openssl rand -hex 16)}"
+  export DB_ADMIN_PW DB_MIG_PW DB_APP_PW DB_BO_PW DB_OPS_PW
 }
 dbcompose() {
   db_ambiente
-  POSTGRES_PASSWORD="$DB_ADMIN_PW" PG_MIG_PASSWORD="$DB_MIG_PW" PG_APP_PASSWORD="$DB_APP_PW" PG_BACKOFFICE_PASSWORD="$DB_BO_PW" \
+  POSTGRES_PASSWORD="$DB_ADMIN_PW" PG_MIG_PASSWORD="$DB_MIG_PW" PG_APP_PASSWORD="$DB_APP_PW" PG_BACKOFFICE_PASSWORD="$DB_BO_PW" PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
     SESSION_SECRET="${DB_SESSION_SECRET:-$(printf 'dbtest-%s' "$DB_APP_PW$DB_MIG_PW")}" \
     "${COMPOSE_DBTEST[@]}" "$@"
 }
@@ -218,14 +219,14 @@ db_privilegios() { db_node app-privileges; }
 db_admin_privilegios() { # conecta como cifrai_app, cifrai_mig e cifrai_backoffice (senhas efemeras do projeto de teste)
   dbcompose run --rm --no-deps \
     -e PGHOST=postgres -e PGPORT=5432 -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" \
-    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" \
+    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
     -v "./db/tests/admin-privileges.mjs:/repo/apps/api/scripts/admin-privileges.mjs:ro" \
     api node scripts/admin-privileges.mjs
 }
 db_admin_funcoes() { # funcoes SECURITY DEFINER (F1-26.2): mesmas senhas efemeras; grava linhas na auditoria (so em Postgres efemero)
   dbcompose run --rm --no-deps \
     -e PGHOST=postgres -e PGPORT=5432 -e PGDATABASE=cifrai -e PGPASSWORD="$DB_APP_PW" \
-    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" \
+    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
     -v "./db/tests/admin-functions.mjs:/repo/apps/api/scripts/admin-functions.mjs:ro" \
     api node scripts/admin-functions.mjs
 }
@@ -233,7 +234,7 @@ db_progresso() { db_node progress-model; }
 db_integracao() {
   # progress-reset/account-deletion/admin(-reads/-actions/-ops).integration.test.ts chamam bo_* (F1-26.3/.5/.6): precisam das senhas efemeras do dono do schema e do back-office
   dbcompose run --rm --no-deps -e RUN_DB_TESTS=1 \
-    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" \
+    -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" -e PG_BACKOFFICE_OPS_PASSWORD="$DB_OPS_PW" \
     api pnpm exec vitest run src/routes/auth.integration.test.ts src/routes/progress.integration.test.ts \
     src/routes/progress-reset.integration.test.ts src/routes/activity.integration.test.ts \
     src/routes/account-deletion.integration.test.ts src/routes/admin.integration.test.ts \

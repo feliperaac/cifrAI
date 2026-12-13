@@ -6,7 +6,7 @@ Complementa `admin-bootstrap.md` (criar admin, CLI) e `deploy.md`. O admin é o 
 
 ## 1. Topologia
 - Host do app (`SITE_ADDRESS`): `/admin*` e `/admin-api*` respondem **404** (nem chegam ao web/API).
-- Host do admin (`ADMIN_HOST` = hostname de `ADMIN_ORIGIN`): `/admin-api/*` -> API (`Cache-Control: no-store`); `/admin/*` e `/assets/*` -> web; `/` -> 308 `/admin/`; o resto 404. A API ainda confere `Host == ADMIN_ORIGIN` e `Origin` nos POST.
+- Host do admin (`ADMIN_HOST` = hostname de `ADMIN_ORIGIN`): `/admin-api/*` -> API (`Cache-Control: no-store`); `/admin/*` -> web (fallback SPA do admin); `/` -> 308 `/admin/`; o resto 404. Assets em lista fechada (F1-26.9 M3): só `/assets/(admin|react|styles|dateTime)-*.(js|css)` e `/fonts/*.woff2`; qualquer outro `/assets/*` dá 404, nunca o `index.html` do app (o `Caddyfile.web` também não faz fallback SPA em `/assets` e `/fonts`). Se o Vite criar novo chunk compartilhado com o admin, acrescente o prefixo em `infra/caddy/Caddyfile` (`@adminassets`); o sintoma é o admin em branco com 404 no console. As fontes são públicas e liberadas com segurança (CSP `font-src 'self'`). A API ainda confere `Host == ADMIN_ORIGIN` e `Origin` nos POST.
 - Cabeçalhos no host do admin: CSP restritiva (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'`, sem terceiros nem inline; a CSP do app é removida no proxy), HSTS, `nosniff`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`, COOP/CORP `same-origin`. **Aviso ao frontend (F1-26.8):** o admin não pode usar `style=""` nem script inline; se precisar, relaxar `style-src-attr` aqui, conscientemente.
 - Service worker: `globIgnores` (`admin/**`, `assets/admin*`) e `navigateFallbackDenylist` (`/admin`, `/admin-api`, `/api`). A 2ª entrada do Vite deve gerar `dist/admin/index.html` e nomear seus chunks com prefixo `admin` (convenção que o `globIgnores` assume).
 - Dev: `ADMIN_HOST` padrão `admin.localhost`, `ADMIN_ORIGIN=https://admin.localhost` (certificado interno do Caddy; confiar na CA). Sem Access; `ADMIN_REQUIRE_ACCESS` vazio.
@@ -22,7 +22,8 @@ Complementa `admin-bootstrap.md` (criar admin, CLI) e `deploy.md`. O admin é o 
 ## 3. Ordem de deploy (primeira ativação)
 1. Backup (o `deploy.sh prod` já faz) e `docker compose ... config` sem erro com o `.env` de prod.
 2. `.env` (chmod 600): `ADMIN_ENABLED=1`, `ADMIN_ORIGIN=https://<ADMIN_HOST>`, `ADMIN_HOST`, `ADMIN_SESSION_SECRET`, `ADMIN_TOTP_KEY`, `DELETION_HMAC_KEY`, `DELETION_HMAC_KEY_VERSION`, `PG_BACKOFFICE_PASSWORD`, `CF_ACCESS_*`; opcional `SCHEDULER_ENABLED=1` (uma réplica). Geradores em `.env.example`. **Não** definir `ADMIN_DEV_INSECURE_COOKIE`.
-3. Papel `cifrai_backoffice` e migrações V012+ (`papel-backoffice.md`; `deploy.sh` roda o `migrate`).
+3. Papéis `cifrai_backoffice` e `cifrai_backoffice_ops` e migrações V012+ (`papel-backoffice.md`; `deploy.sh` roda o `migrate`). Ordem com a V021: criar o ops antes (`infra/scripts/add-backoffice-ops-role.sh`) ou rodá-lo logo depois de migrar; `PG_BACKOFFICE_OPS_PASSWORD` fica só no shell da VM, nunca no `.env` do `api`. Com `ADMIN_ENABLED` vazio o compose já omite `ADMIN_SESSION_SECRET`/`ADMIN_TOTP_KEY` do `api`.
+   **Exclusão de conta (A1), mesmo sem admin:** em produção o agendador liga sozinho (`SCHEDULER_ENABLED` vazio) e exige `PG_BACKOFFICE_PASSWORD`, `DELETION_HMAC_KEY` e `DELETION_HMAC_KEY_VERSION` no `.env`; sem eles a API não sobe. Desligar só com `SCHEDULER_ENABLED=0` + `DELETION_EXECUTOR_EXTERNAL=1`.
 4. Política Cloudflare Access criada **antes** de abrir o DNS/túnel do hostname do admin.
 5. `infra/scripts/deploy.sh prod git-<sha>`; smoke: `https://<app>/admin/` = 404; `https://<admin>/admin-api/health` direto no Caddy sem cabeçalho = 403; pelo Access, 200.
 6. Criar o 1º admin (`admin-bootstrap.md`), `verify-audit`, login com TOTP.
@@ -39,7 +40,7 @@ Rollback: `rollback.sh prod` (migrações compatíveis). Desligar o admin sem re
 Qualquer suspeita de vazamento do `.env`: rotacionar tudo acima, `reset-totp` de todos os admins, revisar a auditoria (`verify-audit`).
 
 ## 5. Backup e restore com verificação
-Backup: `backup.sh` grava `cifrai-<UTC>.dump(.age)` e `cifrai-<UTC>.dump.audit-anchor` (`chain_seq`, `row_hash` do último elo; lido antes do dump). Envie ambos para fora da VM (`BACKUP_ANCHOR_FILE`). Não rodar backup em prod fora da rotina sem necessidade.
+Backup: `backup.sh` grava `cifrai-<UTC>.dump(.age)` e `cifrai-<UTC>.dump.audit-anchor` (`chain_seq`, `row_hash` do último elo; lido antes do dump). Envie ambos para fora da VM (`BACKUP_ANCHOR_FILE`); com `INIT_ENV=production` o `backup.sh` falha se não houver `BACKUP_UPLOAD_CMD` ou se ele não citar `BACKUP_ANCHOR_FILE` (exceção explícita: `BACKUP_REQUIRE_OFFSITE=0`). Prefira destino WORM/versionado (B6). Não rodar backup em prod fora da rotina sem necessidade.
 
 Restore (após `restore.sh`, **antes** de a API voltar a atender e de reabrir o hostname do admin):
 ```

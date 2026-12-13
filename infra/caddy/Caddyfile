@@ -90,9 +90,19 @@
 	redir /admin /admin/ 308
 	redir / /admin/ 308
 
-	# SPA do admin e seus assets (servidos pelo servico web; sem service worker no admin). index.html sempre revalidado.
-	@spa path /admin/* /assets/*
+	# SPA do admin (servida pelo servico web; sem service worker no admin). index.html sempre revalidado.
+	# Lista fechada (F1-26.9 M3): so /admin/*, os chunks do admin (prefixo admin-, mais os compartilhados react-, styles-
+	# e dateTime- que o admin/index.html referencia) e as 2 fontes do tema. O resto, inclusive /assets/<qualquer outro>,
+	# cai no 404 abaixo, sem fallback SPA; o web tambem devolve 404 (nao o index do app) para /assets e /fonts ausentes.
+	# Se o Vite criar um novo chunk compartilhado com o admin, inclua o prefixo aqui (o admin quebra de forma visivel).
+	@spa path /admin/*
+	@adminassets path_regexp adminassets ^/(assets/(admin|react|styles|dateTime)-[A-Za-z0-9_-]+\.(js|css)|fonts/[a-z0-9-]+\.woff2)$
 	handle @spa {
+		reverse_proxy web:8080 {
+			header_down -Content-Security-Policy
+		}
+	}
+	handle @adminassets {
 		reverse_proxy web:8080 {
 			header_down -Content-Security-Policy
 		}

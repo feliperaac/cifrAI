@@ -3,7 +3,15 @@ import { ConfigError, loadConfig } from './config.js';
 import { ContentLoadError, loadContentCatalog, DEFAULT_CONTENT_DIR } from './content/catalog.js';
 import { BACKOFFICE_DB_USER } from './admin/config.js';
 import { createPostgresAdminStore } from './repositories/admin-repository.js';
+import { AccountDeletionExecutor } from './account/executor.js';
 import { createPostgresDatabase } from './db/postgres.js';
+import { createPostgresDeletionExecutionStore } from './repositories/account-repository.js';
+import {
+  createPostgresJobLock,
+  createPostgresLogPurger,
+} from './repositories/scheduler-repository.js';
+import { deletionsJob, purgeJob } from './scheduler/jobs.js';
+import { Scheduler } from './scheduler/scheduler.js';
 
 async function main(): Promise<void> {
   let config;
@@ -61,6 +69,26 @@ async function main(): Promise<void> {
   }
   app.log.info({ contentVersion: catalog.version }, 'content loaded');
 
+  // Agendador (F1-26.6f): desligado por padrao; so com admin ligado e UMA replica (lock advisory evita execucao dupla).
+  const scheduler =
+    config.scheduler && config.admin && adminDb
+      ? new Scheduler(
+          [
+            deletionsJob(
+              new AccountDeletionExecutor(
+                createPostgresDeletionExecutionStore(adminDb),
+                config.admin.deletionHmac,
+                app.log,
+              ),
+              config.scheduler.deletionsIntervalMs,
+            ),
+            purgeJob(createPostgresLogPurger(adminDb), config.scheduler.purgeIntervalMs),
+          ],
+          createPostgresJobLock(adminDb),
+          app.log,
+        )
+      : undefined;
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
@@ -69,6 +97,7 @@ async function main(): Promise<void> {
     const force = setTimeout(() => process.exit(1), 10_000);
     force.unref();
     try {
+      await scheduler?.stop();
       await app.close();
       await db.close();
       await adminDb?.close();
@@ -82,6 +111,7 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
 
   await app.listen({ host: config.host, port: config.port });
+  scheduler?.start();
 }
 
 main().catch((err: unknown) => {

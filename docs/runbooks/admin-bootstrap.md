@@ -7,7 +7,7 @@ O admin é um plugin `/admin-api` **da mesma API**, desligado por padrão. Sem `
 - Segredos novos no `.env` (nunca no git; geradores no `.env.example`): `ADMIN_SESSION_SECRET` (≥ 32, diferente do `SESSION_SECRET`), `ADMIN_TOTP_KEY` (base64 de 32 bytes), `DELETION_HMAC_KEY` (base64, ≥ 32 bytes) e `DELETION_HMAC_KEY_VERSION`, `PG_BACKOFFICE_PASSWORD`, `ADMIN_ORIGIN` (https, origem exata).
 - **Produção:** `CF_ACCESS_TEAM_DOMAIN` e `CF_ACCESS_AUD` são obrigatórios (a API recusa subir sem eles). A API valida o `Cf-Access-Jwt-Assertion` em toda rota `/admin-api`. Rota/cabeçalhos no Caddy e `globIgnores` do SW: F1-26.7.
 - **Dev sem HTTPS** (http://localhost): `ADMIN_DEV_INSECURE_COOKIE=1` troca o cookie `__Host-cifrai_adm` (Secure) por `cifrai_adm_dev`; a API recusa a flag com `NODE_ENV=production`.
-- `ADMIN_TOTP_KEY` perdida invalida todos os TOTP (recuperação: `reset-totp` pelo CLI, fatia B).
+- `ADMIN_TOTP_KEY` perdida invalida todos os TOTP (recuperação: `reset-totp`, seção 4).
 
 ## 2. Criar o primeiro admin (shell na VM)
 ```
@@ -18,6 +18,22 @@ Terminal interativo obrigatório (sem `-T`). O CLI: lê a senha (≥ 14 caracter
 
 ## 3. Verificar
 `GET /admin-api/health` (200) e login em `POST /admin-api/auth/login` com `{email, password, code}` (`code` = TOTP de 6 dígitos ou código de recuperação; uso único). O step-up (`POST /admin-api/auth/stepup`) exige um TOTP **novo** (o passo usado no login não serve: anti-replay).
+
+## 4. Rotinas operacionais (F1-26.6f; migração V020)
+Aplicar a V020 antes (`run --rm migrate`; backup antes em prod). Todas usam o papel `cifrai_backoffice` (funções `bo_*`), nunca superusuário, e gravam auditoria. CLI único: `node dist/cli/admin-ops.js <comando>` (dev: `pnpm --filter @cifrai/api admin:ops <comando>`).
+
+```
+docker compose exec -it api node dist/cli/admin-ops.js verify-audit
+docker compose exec -it api node dist/cli/admin-ops.js reset-totp --email voce@exemplo.com
+docker compose exec -it api node dist/cli/admin-ops.js reapply-deletions
+```
+- **`verify-audit`**: confere a cadeia de hash (`chain_seq` contíguo, `prev_hash` = `row_hash` anterior, hash recalculado). Imprime `cadeia integra (N linhas)` (exit 0) ou a **primeira** quebra `chain_seq=… (BAD_GENESIS|SEQ_GAP|PREV_HASH_MISMATCH|ROW_HASH_MISMATCH)` (exit 1); não imprime hash nem conteúdo. Cada execução grava `system.audit_verify`. Rodar após restore, antes de reabrir o admin, e periodicamente.
+- **`reset-totp --email`**: exige terminal interativo. Mostra um novo segredo TOTP (`otpauth` e chave) **uma vez**, exige um código válido dele (não tranca o admin para fora), então troca o segredo, zera o anti-replay, substitui os 10 códigos de recuperação (mostrados **uma vez**) e **revoga todas as sessões** do admin. Só contas ativadas e não desativadas. Auditado (`admin.totp_reset`, só contagens). Não pede a senha: quem tem shell na VM, a credencial do `cifrai_backoffice` e a `ADMIN_TOTP_KEY` já é confiável; proteja o acesso à VM.
+- **`reapply-deletions`** (após restaurar backup): para cada usuário existente calcula o HMAC do id com a(s) chave(s) e pergunta ao banco quais constam no `deletion_ledger`; só essas contas são excluídas de novo (mesma rotina de anonimização/expurgo da exclusão normal; o banco recusa o que não está no ledger). Idempotente; imprime só contagens. Usa `DELETION_HMAC_KEY`/`DELETION_HMAC_KEY_VERSION` e, para ledgers de versões antigas, `DELETION_HMAC_KEY_V<n>` (ex.: `DELETION_HMAC_KEY_V1`). Sem a chave certa nada casa e nada é apagado. **Rodar sempre logo após o restore, antes de a API voltar a atender.** **Limite:** o ledger vem do próprio banco restaurado; exclusões feitas depois do instante do backup não estão nele e não podem ser reaplicadas (risco aberto, ver relatório da F1-26.6f).
+
+## 5. Agendador in-process (F1-26.6f)
+`SCHEDULER_ENABLED=1` (exige `ADMIN_ENABLED=1`; desligado por padrão). Chama `AccountDeletionExecutor.runDue()` a cada `SCHEDULER_DELETIONS_INTERVAL_SECONDS` (padrão 60, 5..86400; é o que executa "excluir agora" e as exclusões vencidas em até esse intervalo) e `bo_purge_expired_logs` a cada `SCHEDULER_PURGE_INTERVAL_SECONDS` (padrão 21600 = 6 h, 60..604800). Pensado para **uma réplica**; como proteção usa lock advisory de transação do Postgres (`pg_try_advisory_xact_lock`, uma chave por tarefa): se outra instância estiver rodando a tarefa, a execução é pulada (`scheduler.job.skipped_locked`). Erro numa execução vira `scheduler.job.failed` (só tarefa e SQLSTATE) e a próxima acontece no intervalo; o desligamento (SIGTERM) espera a execução em andamento. Logs: `scheduler.job.done` com contagens (`due/executed/denied/failed`, contagens da purga), nunca ids nem e-mails. A primeira execução ocorre ~5 s após subir.
+- O pool do `cifrai_backoffice` passou de 2 para 3 conexões (uma fica reservada ao lock durante a tarefa).
 
 ## Limites conhecidos
 - E-mail e papel do admin da sessão ficam em memória do processo (o banco não tem função de leitura por `admin_id`): reiniciar a API derruba as sessões admin (novo login).

@@ -231,13 +231,14 @@ db_admin_funcoes() { # funcoes SECURITY DEFINER (F1-26.2): mesmas senhas efemera
 }
 db_progresso() { db_node progress-model; }
 db_integracao() {
-  # progress-reset/account-deletion/admin(-reads).integration.test.ts chamam bo_* (F1-26.3/.5/.6): precisam das senhas efemeras do dono do schema e do back-office
+  # progress-reset/account-deletion/admin(-reads/-actions/-ops).integration.test.ts chamam bo_* (F1-26.3/.5/.6): precisam das senhas efemeras do dono do schema e do back-office
   dbcompose run --rm --no-deps -e RUN_DB_TESTS=1 \
     -e PG_MIG_PASSWORD="$DB_MIG_PW" -e PG_BACKOFFICE_PASSWORD="$DB_BO_PW" \
     api pnpm exec vitest run src/routes/auth.integration.test.ts src/routes/progress.integration.test.ts \
     src/routes/progress-reset.integration.test.ts src/routes/activity.integration.test.ts \
     src/routes/account-deletion.integration.test.ts src/routes/admin.integration.test.ts \
-    src/routes/admin-reads.integration.test.ts src/routes/admin-actions.integration.test.ts
+    src/routes/admin-reads.integration.test.ts src/routes/admin-actions.integration.test.ts \
+    src/cli/admin-ops.integration.test.ts
 }
 
 # ---------- pipeline ----------

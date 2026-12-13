@@ -89,6 +89,11 @@ const envObject = z.object({
   GUEST_CLAIMS_MAX_PER_USER: opt(z.coerce.number().int().min(1).max(100).default(3)),
   SYNC_RATE_PER_USER_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(30)),
   SYNC_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(60)),
+  // Agendador in-process (F1-26.6f): exclusoes vencidas e purga de logs. Desligado por padrao; so com ADMIN_ENABLED=1 e UMA
+  // replica (o lock advisory do Postgres evita execucao dupla, mas o agendador nao foi pensado para varias replicas).
+  SCHEDULER_ENABLED: opt(z.string().default('')),
+  SCHEDULER_DELETIONS_INTERVAL_SECONDS: opt(z.coerce.number().int().min(5).max(86400).default(60)),
+  SCHEDULER_PURGE_INTERVAL_SECONDS: opt(z.coerce.number().int().min(60).max(604800).default(21600)),
 });
 
 const envSchema = envObject;
@@ -114,6 +119,13 @@ export interface AppConfig {
   progress: ProgressConfig;
   /** Plugin `/admin-api` (ADR-0007); undefined = desligado (padrao). */
   admin: AdminConfig | undefined;
+  /** Agendador in-process (F1-26.6f); undefined = desligado (padrao). Exige `admin`. */
+  scheduler: SchedulerConfig | undefined;
+}
+
+export interface SchedulerConfig {
+  deletionsIntervalMs: number;
+  purgeIntervalMs: number;
 }
 
 export interface PostgresConfig {
@@ -181,6 +193,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       })
     : { admin: undefined, problems: [] };
   problems.push(...adminResult.problems);
+  const schedulerOn =
+    parsed.success &&
+    ['1', 'true', 'yes'].includes(parsed.data.SCHEDULER_ENABLED.trim().toLowerCase());
+  if (schedulerOn && adminResult.problems.length === 0 && !adminResult.admin) {
+    problems.push('SCHEDULER_ENABLED: exige ADMIN_ENABLED=1 (usa o pool e o HMAC do back-office)');
+  }
   if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
   const e = parsed.data;
   return {
@@ -217,5 +235,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       maxGuestClaimsPerUser: e.GUEST_CLAIMS_MAX_PER_USER,
     },
     admin: adminResult.admin,
+    scheduler:
+      schedulerOn && adminResult.admin
+        ? {
+            deletionsIntervalMs: e.SCHEDULER_DELETIONS_INTERVAL_SECONDS * 1000,
+            purgeIntervalMs: e.SCHEDULER_PURGE_INTERVAL_SECONDS * 1000,
+          }
+        : undefined,
   };
 }

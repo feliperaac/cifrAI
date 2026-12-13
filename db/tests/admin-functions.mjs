@@ -137,7 +137,7 @@ try {
   const intFns = fnList.filter((f) => f.proname.startsWith('int_'));
   check(
     'existem funcoes bo_*, sync_* e int_*',
-    boFns.length === 23 && syncFns.length === 3 && intFns.length >= 5,
+    boFns.length === 27 && syncFns.length === 3 && intFns.length >= 5,
     `${boFns.length}/${syncFns.length}/${intFns.length}`,
   );
   const priv = async (c, role, sig) =>
@@ -185,7 +185,7 @@ try {
   const all = (await mig.query(SCAN_SQL)).rows;
   check(
     'pg_proc: ha funcoes DEFINER do projeto na varredura',
-    all.filter((r) => r.definer).length >= 23,
+    all.filter((r) => r.definer).length >= 27,
     `n=${all.length}`,
   );
   const violations = await scan(mig);

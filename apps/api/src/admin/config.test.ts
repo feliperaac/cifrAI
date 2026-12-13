@@ -111,3 +111,37 @@ describe('config do plugin admin', () => {
     expect(() => loadAdminCliConfig({ ADMIN_TOTP_KEY: key32 })).toThrow(/PG_BACKOFFICE_PASSWORD/);
   });
 });
+
+describe('config do agendador (F1-26.6f)', () => {
+  it('desligado por padrao', () => {
+    expect(loadConfig({ ...admin }).scheduler).toBeUndefined();
+  });
+  it('ligado com admin: intervalos padrao 60 s e 6 h, configuraveis', () => {
+    expect(loadConfig({ ...admin, SCHEDULER_ENABLED: '1' }).scheduler).toEqual({
+      deletionsIntervalMs: 60_000,
+      purgeIntervalMs: 21_600_000,
+    });
+    expect(
+      loadConfig({
+        ...admin,
+        SCHEDULER_ENABLED: 'true',
+        SCHEDULER_DELETIONS_INTERVAL_SECONDS: '15',
+        SCHEDULER_PURGE_INTERVAL_SECONDS: '3600',
+      }).scheduler,
+    ).toEqual({ deletionsIntervalMs: 15_000, purgeIntervalMs: 3_600_000 });
+  });
+  it('exige o admin ligado e intervalos dentro dos limites', () => {
+    const noAdmin: Record<string, string> = { ...admin };
+    delete noAdmin.ADMIN_ENABLED;
+    expect(problems({ ...noAdmin, SCHEDULER_ENABLED: '1' }).join(' ')).toContain(
+      'SCHEDULER_ENABLED',
+    );
+    expect(
+      problems({
+        ...admin,
+        SCHEDULER_ENABLED: '1',
+        SCHEDULER_DELETIONS_INTERVAL_SECONDS: '1',
+      }).join(' '),
+    ).toContain('SCHEDULER_DELETIONS_INTERVAL_SECONDS');
+  });
+});

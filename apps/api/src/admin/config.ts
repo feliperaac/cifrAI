@@ -134,7 +134,7 @@ export function loadAdminConfig(
         database: ctx.postgres.database,
         user: BACKOFFICE_DB_USER,
         password: boPassword,
-        poolMax: 2,
+        poolMax: 3, // +1 reservada ao lock advisory do agendador (F1-26.6f)
       },
       sessionSecret,
       totpKey,
@@ -149,6 +149,27 @@ export function loadAdminConfig(
 export interface AdminCliConfig {
   postgres: PostgresConfig;
   totpKey: Buffer;
+}
+
+/** Banco do back-office para CLIs que nao usam o TOTP (verify-audit, reapply-deletions). */
+export function loadBackofficeDbConfig(env: Env): PostgresConfig {
+  const password = val(env, 'PG_BACKOFFICE_PASSWORD');
+  const port = Number(val(env, 'PG_PORT') ?? '5432');
+  const problems: string[] = [];
+  if (!password) problems.push('PG_BACKOFFICE_PASSWORD');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push('PG_PORT');
+  if (problems.length > 0 || !password) {
+    throw new Error(`Configuracao invalida do CLI admin: ${problems.join(', ')}`);
+  }
+  return {
+    connectionString: undefined,
+    host: val(env, 'PG_HOST') ?? 'localhost',
+    port,
+    database: val(env, 'PG_DATABASE') ?? 'cifrai',
+    user: BACKOFFICE_DB_USER,
+    password,
+    poolMax: 1,
+  };
 }
 
 /** Config minima do CLI (so banco do back-office e chave do TOTP); sem origem, sessao nem Cloudflare. */

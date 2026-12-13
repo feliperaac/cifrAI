@@ -9,6 +9,7 @@ import { verifyTotp } from './totp.js';
 import type {
   AdminLookup,
   AdminRequestContext,
+  AdminReadStore,
   AdminSessionRecord,
   AdminStore,
   FailedLoginOutcome,
@@ -61,7 +62,6 @@ const INVALID = () =>
   new AppError(401, 'INVALID_CREDENTIALS', 'E-mail, senha ou codigo invalidos.');
 const TOO_MANY = (retry: number) =>
   new AppError(429, 'RATE_LIMITED', 'Muitas tentativas. Aguarde e tente de novo.', retry);
-const SESSION_MAX_CACHE = 1000;
 
 const sha256hex = (s: string) => createHash('sha256').update(s).digest('hex');
 
@@ -70,19 +70,15 @@ export class AdminAuthService {
   private readonly hasher: PasswordHasher;
   private readonly secret: string;
   private readonly totpKey: Buffer;
-  private readonly now: () => number;
+  readonly now: () => number;
+  /** Leituras do back-office (views `admin_v_*`); o plugin as expoe so depois de autenticar. */
+  readonly reads: AdminReadStore;
   private readonly loginFailures: AttemptLimiter;
   private readonly stepUpFailures: AttemptLimiter;
   readonly sessionLimiter: AttemptLimiter;
-  /**
-   * sessionId -> e-mail do admin, so em memoria. O banco nao tem funcao que devolva e-mail/segredo por `admin_id` (so
-   * `bo_login_lookup(email)`), e o step-up e o `/me` precisam deles. Cache perdido (reinicio) = 401 e novo login.
-   * Remover quando o postgres-db entregar `bo_admin_get(admin_id)` (ver relatorio da F1-26.6).
-   */
-  private readonly emailBySession = new Map<string, { email: string; until: number }>();
-
   constructor(private readonly opts: AdminAuthServiceOptions) {
     this.store = opts.store;
+    this.reads = opts.store;
     this.hasher = opts.hasher;
     this.secret = opts.sessionSecret;
     this.totpKey = opts.totpKey;
@@ -167,7 +163,6 @@ export class AdminAuthService {
     );
     if (!created.ok) throw INVALID();
     this.loginFailures.refund(sha256hex(input.email));
-    this.rememberEmail(sessionId, input.email, created.absoluteExpiresAt.getTime());
     return {
       token,
       csrfToken: this.csrfTokenFor(token),
@@ -176,26 +171,10 @@ export class AdminAuthService {
     };
   }
 
-  private rememberEmail(sessionId: string, email: string, until: number): void {
-    if (this.emailBySession.size >= SESSION_MAX_CACHE) {
-      const t = this.now();
-      for (const [k, v] of this.emailBySession) if (v.until <= t) this.emailBySession.delete(k);
-      if (this.emailBySession.size >= SESSION_MAX_CACHE) {
-        const oldest = this.emailBySession.keys().next().value;
-        if (oldest !== undefined) this.emailBySession.delete(oldest);
-      }
-    }
-    this.emailBySession.set(sessionId, { email, until });
-  }
-
-  emailOf(sessionId: string): string | null {
-    const e = this.emailBySession.get(sessionId);
-    if (!e) return null;
-    if (e.until <= this.now()) {
-      this.emailBySession.delete(sessionId);
-      return null;
-    }
-    return e.email;
+  /** Admin da sessao direto do banco (`bo_admin_get`): sem cache, sobrevive a reinicio da API. null = 401. */
+  async me(p: AdminPrincipal, ctx: AdminRequestContext) {
+    const a = await this.store.getAdmin(p.adminId, p.sessionId, ctx);
+    return a.ok ? a : null;
   }
 
   /** Valida o token (e renova a janela ociosa no banco); null = 401. */
@@ -206,20 +185,17 @@ export class AdminAuthService {
 
   async logout(p: AdminPrincipal, ctx: AdminRequestContext): Promise<void> {
     await this.store.revokeSession(p.adminId, p.sessionId, ctx);
-    this.emailBySession.delete(p.sessionId);
   }
 
   /** TOTP novo (nao o do login: o passo ja foi consumido) -> carimbo `stepup_at` no banco, valido por 5 min. */
   async stepUp(p: AdminPrincipal, code: string, ctx: AdminRequestContext): Promise<Date> {
     const slot = this.stepUpFailures.take(p.adminId);
     if (!slot.allowed) throw TOO_MANY(slot.retryAfterSec);
-    const email = this.emailOf(p.sessionId);
-    if (!email) throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
-    const acct = await this.store.lookup(email);
-    const secret =
-      acct && acct.adminId === p.adminId && acct.totpSecretEnc
-        ? openSecret(this.totpKey, acct.totpSecretEnc, acct.adminId)
-        : null;
+    const acct = await this.store.getAdmin(p.adminId, p.sessionId, ctx);
+    if (!acct.ok) throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
+    const secret = acct.totpSecretEnc
+      ? openSecret(this.totpKey, acct.totpSecretEnc, acct.adminId)
+      : null;
     const matched = secret ? verifyTotp(secret, code, this.now()) : null;
     // Sem passo valido: -1 faz o banco recusar e auditar `admin.stepup` denied (mesmo caminho do replay).
     const res = await this.store.stepUp(p.adminId, p.sessionId, matched ?? -1, ctx);

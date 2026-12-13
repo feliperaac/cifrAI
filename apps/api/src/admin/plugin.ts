@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { originOf } from '../activity/origin.js';
 import { AppError, errorBody } from '../errors.js';
 import type { AccessVerifier } from './access.js';
+import { registerReadRoutes } from './read-routes.js';
 import type { AdminAuthService, AdminPrincipal } from './service.js';
 import type { AdminRequestContext } from './types.js';
 
@@ -177,15 +178,14 @@ export async function adminPlugin(app: FastifyInstance, opts: AdminPluginOptions
 
   app.get('/me', { onRequest: [authenticate] }, async (req, reply) => {
     const p = req.admin;
-    const email = service.emailOf(p.sessionId);
-    if (!email) {
-      // Cache de e-mail perdido (reinicio do processo): sessao inutilizada, novo login.
+    const admin = await service.me(p, adminContext(req));
+    if (!admin) {
       clearCookie(reply);
       throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
     }
     const active = service.isStepUpActive(p);
     return AdminMeResponseSchema.parse({
-      admin: { id: p.adminId, email, role: p.role },
+      admin: { id: p.adminId, email: admin.email, role: admin.role },
       csrfToken: service.csrfTokenFor(req.adminToken),
       session: {
         idleExpiresAt: p.idleExpiresAt.toISOString(),
@@ -199,5 +199,16 @@ export async function adminPlugin(app: FastifyInstance, opts: AdminPluginOptions
             : null,
       },
     });
+  });
+
+  registerReadRoutes(app, {
+    reads: service.reads,
+    authenticate: authenticate as never,
+    actor: (req) => ({
+      adminId: req.admin.adminId,
+      sessionId: req.admin.sessionId,
+      ctx: adminContext(req),
+    }),
+    now: service.now,
   });
 }

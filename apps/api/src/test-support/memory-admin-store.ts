@@ -1,6 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  AdminGetResult,
   AdminLookup,
+  AdminReadStore,
+  AuthEventRow,
+  CursorPage,
+  MetricsDayRow,
+  ProgressResetRow,
+  SyncBatchRow,
+  UserDetailRow,
+  UserListFilter,
+  UserSessionRow,
   AdminSessionRecord,
   AdminStore,
   FailedLoginOutcome,
@@ -26,16 +36,100 @@ const ABSOLUTE_MS = 8 * 3_600_000;
 const STEPUP_MS = 5 * 60_000;
 
 /** Fake com as MESMAS regras de V016 (tempos, anti-replay, auditoria `denied`); a regra real roda na integracao. */
-export class MemoryAdminStore implements AdminStore {
+export class MemoryAdminStore implements AdminStore, AdminReadStore {
   readonly accounts = new Map<string, Account>();
   readonly sessions = new Map<string, Session>();
   readonly audit: { action: string; result: 'ok' | 'denied'; detail?: string }[] = [];
+  readonly users: UserDetailRow[] = [];
+  readonly authEventRows: AuthEventRow[] = [];
+  readonly metrics: MetricsDayRow[] = [];
   constructor(private readonly clock: () => number) {}
 
   addAccount(a: Omit<AdminLookup, 'adminId'> & { email: string }): string {
     const adminId = randomUUID();
     this.accounts.set(a.email, { ...a, adminId, lastStep: null });
     return adminId;
+  }
+  private sessionAlive(adminId: string, sessionId: string) {
+    const s = [...this.sessions.values()].find((x) => x.id === sessionId);
+    const t = this.clock();
+    return (
+      !!s && s.adminId === adminId && !s.revoked && s.idleExpiresAt > t && s.absoluteExpiresAt > t
+    );
+  }
+  async getAdmin(adminId: string, sessionId: string): Promise<AdminGetResult> {
+    const a = this.byId(adminId);
+    if (!a || !this.sessionAlive(adminId, sessionId) || !a.isActivated || a.isDisabled) {
+      this.audit.push({ action: 'admin.get', result: 'denied', detail: 'SESSION_INVALID' });
+      return { ok: false, code: 'SESSION_INVALID' };
+    }
+    const s = [...this.sessions.values()].find((x) => x.id === sessionId)!;
+    return {
+      ok: true,
+      adminId,
+      email: a.email,
+      role: a.role,
+      totpSecretEnc: a.totpSecretEnc,
+      stepupAt: s.stepupAt === null ? null : new Date(s.stepupAt),
+      lastLoginAt: null,
+      createdAt: new Date(0),
+    };
+  }
+  async listUsers(f: UserListFilter): Promise<CursorPage<UserDetailRow>> {
+    const q = f.q?.toLowerCase();
+    const rows = this.users.filter(
+      (u) => (!q || u.email.toLowerCase().includes(q)) && (!f.status || u.status === f.status),
+    );
+    return { items: rows.slice(0, f.limit), nextCursor: null };
+  }
+  private async audited<T>(
+    a: { adminId: string; sessionId: string },
+    userId: string,
+    scope: string,
+    data: T,
+  ) {
+    if (!this.users.some((u) => u.id === userId)) return null;
+    if (!this.sessionAlive(a.adminId, a.sessionId)) {
+      this.audit.push({ action: 'admin.read', result: 'denied', detail: 'SESSION_INVALID' });
+      return { ok: false as const, code: 'SESSION_INVALID' };
+    }
+    this.audit.push({ action: 'admin.read', result: 'ok', detail: scope });
+    return { ok: true as const, data };
+  }
+  async userDetail(a: { adminId: string; sessionId: string }, userId: string) {
+    const r = await this.audited(
+      a,
+      userId,
+      'user_detail',
+      this.users.find((u) => u.id === userId),
+    );
+    if (r === null || !r.ok) return r;
+    return { ok: true as const, user: r.data! };
+  }
+  private async log<T>(
+    a: { adminId: string; sessionId: string },
+    userId: string,
+    scope: string,
+    items: T[],
+  ) {
+    const r = await this.audited(a, userId, scope, items);
+    if (r === null || !r.ok) return r;
+    return { ok: true as const, items: r.data, nextCursor: null };
+  }
+  authEvents(a: { adminId: string; sessionId: string }, userId: string) {
+    return this.log(a, userId, 'auth_events', this.authEventRows);
+  }
+  syncBatches(a: { adminId: string; sessionId: string }, userId: string) {
+    return this.log<SyncBatchRow>(a, userId, 'sync_batches', []);
+  }
+  userSessions(a: { adminId: string; sessionId: string }, userId: string) {
+    return this.log<UserSessionRow>(a, userId, 'sessions', []);
+  }
+  progressResets(a: { adminId: string; sessionId: string }, userId: string) {
+    return this.log<ProgressResetRow>(a, userId, 'progress_resets', []);
+  }
+  async metricsDaily(from: string, to: string) {
+    return this.metrics.filter((m) => m.day >= from && m.day <= to);
   }
   async lookup(email: string) {
     const a = this.accounts.get(email);

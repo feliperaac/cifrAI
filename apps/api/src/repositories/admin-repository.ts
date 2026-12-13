@@ -1,7 +1,9 @@
+import { createAdminReads } from './admin-read-repository.js';
 import { isUniqueViolation } from '../db/errors.js';
 import type { Database } from '../db/postgres.js';
 import {
   AdminEmailTakenError,
+  type AdminGetResult,
   type AdminLookup,
   type AdminSessionRecord,
   type AdminStore,
@@ -12,6 +14,13 @@ interface BoJson {
   code?: string;
   expires_at?: string;
   absolute_expires_at?: string;
+  admin_id?: string;
+  email?: string;
+  role?: string;
+  totp_secret_enc_b64?: string | null;
+  stepup_at?: string | null;
+  last_login_at?: string | null;
+  created_at?: string;
 }
 
 /**
@@ -22,6 +31,31 @@ interface BoJson {
 export function createPostgresAdminStore(db: Database): AdminStore {
   const roleOf = (r: string): 'owner' | 'viewer' => (r === 'viewer' ? 'viewer' : 'owner');
   return {
+    ...createAdminReads(db),
+    getAdmin: (adminId, sessionId, ctx) =>
+      db.withTransaction(async (conn): Promise<AdminGetResult> => {
+        const r = await conn.query<{ r: BoJson }>(
+          `SELECT cifrai.bo_admin_get($1::uuid, $2::uuid, $3::text, $4::inet, $5::text) AS r`,
+          [adminId, sessionId, ctx.requestId, ctx.ip, ctx.userAgent],
+        );
+        const j = r.rows[0]?.r;
+        if (!j?.ok || !j.admin_id || !j.email || !j.created_at) {
+          return { ok: false, code: j?.code ?? 'UNKNOWN' };
+        }
+        return {
+          ok: true,
+          adminId: j.admin_id,
+          email: j.email,
+          role: roleOf(j.role ?? ''),
+          totpSecretEnc: j.totp_secret_enc_b64
+            ? Buffer.from(j.totp_secret_enc_b64, 'base64')
+            : null,
+          stepupAt: j.stepup_at ? new Date(j.stepup_at) : null,
+          lastLoginAt: j.last_login_at ? new Date(j.last_login_at) : null,
+          createdAt: new Date(j.created_at),
+        };
+      }),
+
     lookup: (email) =>
       db.withConnection(async (conn) => {
         const r = await conn.query<{

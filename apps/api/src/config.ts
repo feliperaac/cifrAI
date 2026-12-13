@@ -80,6 +80,16 @@ const envObject = z.object({
   TRUST_PROXY: opt(trustProxySchema),
   // Origens extras aceitas na checagem anti-CSRF (alem da propria origem), separadas por virgula.
   APP_ORIGINS: opt(z.string().default('')),
+  // H3b: timeouts do servidor HTTP (ms). headers <= request; keepAlive < connection (0 desliga o teto de socket ocioso).
+  // keepAlive 125 s > idle de 2 min do Caddy, para a API nunca fechar antes do proxy (corrida de conexao reaproveitada).
+  HTTP_REQUEST_TIMEOUT_MS: opt(z.coerce.number().int().min(1000).max(600000).default(30000)),
+  HTTP_HEADERS_TIMEOUT_MS: opt(z.coerce.number().int().min(1000).max(120000).default(10000)),
+  HTTP_KEEPALIVE_TIMEOUT_MS: opt(z.coerce.number().int().min(1000).max(600000).default(125000)),
+  HTTP_CONNECTION_TIMEOUT_MS: opt(z.coerce.number().int().min(0).max(900000).default(130000)),
+  // H8: teto global por IP (todas as rotas somadas), alem dos limites por rota; /health e /ready tem limite proprio.
+  GLOBAL_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(10).max(100000).default(300)),
+  READY_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(30)),
+  HEALTH_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(60)),
   READY_TIMEOUT_MS: opt(z.coerce.number().int().min(100).max(30000).default(2000)),
   // Curriculo como codigo (packages/content/units). Padrao: ../../packages/content/units a partir do cwd.
   CONTENT_DIR: opt(z.string().optional()),
@@ -136,6 +146,7 @@ export interface AppConfig {
   trustProxy: false | string[];
   allowedOrigins: string[];
   readyTimeoutMs: number;
+  http: HttpConfig;
   /** Diretorio das unidades de conteudo; undefined = padrao relativo ao cwd. */
   contentDir: string | undefined;
   contentExtraDirs: string[];
@@ -174,6 +185,27 @@ export interface ProgressConfig {
   maxGuestClaimsPerUser: number;
 }
 
+export interface HttpConfig {
+  requestTimeoutMs: number;
+  headersTimeoutMs: number;
+  keepAliveTimeoutMs: number;
+  /** 0 = sem teto de socket ocioso. */
+  connectionTimeoutMs: number;
+  globalRatePerIpPerMin: number;
+  readyRatePerIpPerMin: number;
+  healthRatePerIpPerMin: number;
+}
+
+export const DEFAULT_HTTP_CONFIG: HttpConfig = {
+  requestTimeoutMs: 30_000,
+  headersTimeoutMs: 10_000,
+  keepAliveTimeoutMs: 125_000,
+  connectionTimeoutMs: 130_000,
+  globalRatePerIpPerMin: 300,
+  readyRatePerIpPerMin: 30,
+  healthRatePerIpPerMin: 60,
+};
+
 export const DEFAULT_PROGRESS_CONFIG: ProgressConfig = {
   streakBackfillDays: 7,
   guestClaimMaxAgeDays: 30,
@@ -196,6 +228,18 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
   const problems = parsed.success
     ? []
     : parsed.error.issues.map((i) => `${i.path.join('.') || '(env)'}: ${i.message}`);
+  if (parsed.success) {
+    const d = parsed.data;
+    if (d.HTTP_HEADERS_TIMEOUT_MS > d.HTTP_REQUEST_TIMEOUT_MS) {
+      problems.push('HTTP_HEADERS_TIMEOUT_MS: nao pode exceder HTTP_REQUEST_TIMEOUT_MS');
+    }
+    if (
+      d.HTTP_CONNECTION_TIMEOUT_MS !== 0 &&
+      d.HTTP_KEEPALIVE_TIMEOUT_MS >= d.HTTP_CONNECTION_TIMEOUT_MS
+    ) {
+      problems.push('HTTP_KEEPALIVE_TIMEOUT_MS: precisa ser menor que HTTP_CONNECTION_TIMEOUT_MS');
+    }
+  }
   // Credencial do banco: DATABASE_URL (que ja carrega a senha) ou PG_PASSWORD; checada mesmo se outro campo falhou.
   if (!isSet(env.DATABASE_URL) && !isSet(env.PG_PASSWORD)) {
     problems.push('PG_PASSWORD: defina PG_PASSWORD (ou DATABASE_URL)');
@@ -280,6 +324,15 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       .map((o) => o.trim())
       .filter((o) => o !== ''),
     readyTimeoutMs: e.READY_TIMEOUT_MS,
+    http: {
+      requestTimeoutMs: e.HTTP_REQUEST_TIMEOUT_MS,
+      headersTimeoutMs: e.HTTP_HEADERS_TIMEOUT_MS,
+      keepAliveTimeoutMs: e.HTTP_KEEPALIVE_TIMEOUT_MS,
+      connectionTimeoutMs: e.HTTP_CONNECTION_TIMEOUT_MS,
+      globalRatePerIpPerMin: e.GLOBAL_RATE_PER_IP_PER_MIN,
+      readyRatePerIpPerMin: e.READY_RATE_PER_IP_PER_MIN,
+      healthRatePerIpPerMin: e.HEALTH_RATE_PER_IP_PER_MIN,
+    },
     contentDir: e.CONTENT_DIR,
     contentExtraDirs: e.CONTENT_EXTRA_DIRS.split(',')
       .map((d) => d.trim())

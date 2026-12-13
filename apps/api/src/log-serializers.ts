@@ -60,6 +60,23 @@ export function stripQuery(url: string): string {
   return i === -1 ? url : url.slice(0, i);
 }
 
+/**
+ * H7: o IP do cliente nos logs de aplicacao vai truncado (IPv4 /24, IPv6 /48): basta para correlacionar abuso por rede, sem
+ * identificar a pessoa. O IP completo so existe em user_auth_events/sync_batches (purgados em 90 dias, bo_purge_expired_logs).
+ */
+export function truncateIp(ip: string | undefined): string | undefined {
+  if (!ip) return ip;
+  const v4 = /^(?:::ffff:)?(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/i.exec(ip);
+  if (v4) return `${v4[1]}.x`;
+  if (!ip.includes(':')) return undefined;
+  const head = (ip.split('%')[0] ?? '').split('::')[0] ?? '';
+  const groups = head
+    .split(':')
+    .filter((g) => g !== '')
+    .slice(0, 3);
+  return `${groups.join(':')}::/48`;
+}
+
 interface LoggableRequest {
   method?: string;
   url?: string;
@@ -75,7 +92,7 @@ export function serializeRequest(req: LoggableRequest): Record<string, unknown> 
     method: req.method,
     url: stripQuery(req.url ?? ''),
     host: req.host ?? req.hostname,
-    remoteAddress: req.ip,
+    remoteAddress: truncateIp(req.ip),
     remotePort: req.socket?.remotePort,
   };
 }

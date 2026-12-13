@@ -148,3 +148,158 @@ describe('logging', () => {
     expect(out).not.toContain('xyz789');
   });
 });
+
+describe('H3b: timeouts do servidor HTTP', () => {
+  it('aplica os valores da config no http.Server', async () => {
+    const http = {
+      requestTimeoutMs: 20_000,
+      headersTimeoutMs: 5_000,
+      keepAliveTimeoutMs: 61_000,
+      connectionTimeoutMs: 90_000,
+      globalRatePerIpPerMin: 300,
+      readyRatePerIpPerMin: 30,
+      healthRatePerIpPerMin: 60,
+    };
+    const app = await buildApp({ config, db: fakeDb(async () => {}), silent: true });
+    await app.close();
+    const custom = await buildApp({
+      config: { ...config, http },
+      db: fakeDb(async () => {}),
+      silent: true,
+    });
+    expect(custom.server.requestTimeout).toBe(20_000);
+    expect(custom.server.headersTimeout).toBe(5_000);
+    expect(custom.server.keepAliveTimeout).toBe(61_000);
+    expect(custom.server.timeout).toBe(90_000);
+    await custom.close();
+  });
+
+  it('padroes seguros: request 30 s, headers 10 s, keepAlive acima do idle do Caddy', async () => {
+    const app = await buildApp({ config, db: fakeDb(async () => {}), silent: true });
+    expect(app.server.requestTimeout).toBe(30_000);
+    expect(app.server.headersTimeout).toBe(10_000);
+    expect(app.server.keepAliveTimeout).toBeGreaterThan(120_000);
+    await app.close();
+  });
+});
+
+describe('H8: limites globais', () => {
+  const lowHttp = {
+    requestTimeoutMs: 30_000,
+    headersTimeoutMs: 10_000,
+    keepAliveTimeoutMs: 125_000,
+    connectionTimeoutMs: 130_000,
+    globalRatePerIpPerMin: 10,
+    readyRatePerIpPerMin: 3,
+    healthRatePerIpPerMin: 4,
+  };
+
+  it('teto global por IP soma todas as rotas e responde 429 no formato unico', async () => {
+    const app = await buildApp({
+      config: {
+        ...config,
+        http: { ...lowHttp, globalRatePerIpPerMin: 5, healthRatePerIpPerMin: 100 },
+      },
+      db: fakeDb(async () => {}),
+      silent: true,
+    });
+    for (let i = 0; i < 5; i++) {
+      const path = i % 2 === 0 ? '/health' : '/nada-aqui';
+      await app.inject({ method: 'GET', url: path, remoteAddress: '198.51.100.1' });
+    }
+    const res = await app.inject({ method: 'GET', url: '/health', remoteAddress: '198.51.100.1' });
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error.code).toBe('RATE_LIMITED');
+    expect(res.headers['retry-after']).toBeTruthy();
+    const other = await app.inject({
+      method: 'GET',
+      url: '/health',
+      remoteAddress: '198.51.100.2',
+    });
+    expect(other.statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('/health e /ready tem limite proprio por IP', async () => {
+    const app = await buildApp({
+      config: { ...config, http: lowHttp },
+      db: fakeDb(async () => {}),
+      silent: true,
+    });
+    const codes = [];
+    for (let i = 0; i < 4; i++) {
+      codes.push((await app.inject({ method: 'GET', url: '/ready' })).statusCode);
+    }
+    expect(codes).toEqual([200, 200, 200, 429]);
+    expect((await app.inject({ method: 'GET', url: '/ready' })).json().error.code).toBe(
+      'RATE_LIMITED',
+    );
+    await app.close();
+  });
+
+  it('/ready: rajada concorrente e repeticoes em 1 s fazem um unico ping; falha nao e cacheada', async () => {
+    const ping = vi.fn(async () => {});
+    const app = await buildApp({
+      config: {
+        ...config,
+        http: { ...lowHttp, readyRatePerIpPerMin: 1000, globalRatePerIpPerMin: 1000 },
+      },
+      db: fakeDb(ping),
+      silent: true,
+    });
+    await Promise.all(
+      Array.from({ length: 20 }, () => app.inject({ method: 'GET', url: '/ready' })),
+    );
+    await app.inject({ method: 'GET', url: '/ready' });
+    expect(ping).toHaveBeenCalledTimes(1);
+    await app.close();
+
+    const failing = vi.fn(async () => {
+      throw new Error('down');
+    });
+    const app2 = await buildApp({
+      config: {
+        ...config,
+        http: { ...lowHttp, readyRatePerIpPerMin: 1000, globalRatePerIpPerMin: 1000 },
+      },
+      db: fakeDb(failing),
+      silent: true,
+    });
+    await app2.inject({ method: 'GET', url: '/ready' });
+    await app2.inject({ method: 'GET', url: '/ready' });
+    expect(failing).toHaveBeenCalledTimes(2);
+    await app2.close();
+  });
+
+  it('trustProxy: X-Forwarded-For so vale vindo do proxy confiavel', async () => {
+    const mk = (trustProxy: false | string[]) =>
+      buildApp({
+        config: {
+          ...config,
+          trustProxy,
+          http: { ...lowHttp, globalRatePerIpPerMin: 2, healthRatePerIpPerMin: 100 },
+        },
+        db: fakeDb(async () => {}),
+        silent: true,
+      });
+    // Peer NAO confiavel forjando XFF: cada requisicao conta para o IP do peer (3a = 429).
+    const untrusted = await mk(['172.31.250.10']);
+    const hit = (a: typeof untrusted, xff: string, peer: string) =>
+      a.inject({
+        method: 'GET',
+        url: '/health',
+        remoteAddress: peer,
+        headers: { 'x-forwarded-for': xff },
+      });
+    await hit(untrusted, '1.1.1.1', '198.51.100.7');
+    await hit(untrusted, '1.1.1.2', '198.51.100.7');
+    expect((await hit(untrusted, '1.1.1.3', '198.51.100.7')).statusCode).toBe(429);
+    // Peer = Caddy: o IP vem do XFF, clientes distintos nao dividem o teto.
+    const trusted = await mk(['172.31.250.10']);
+    for (const ip of ['1.1.1.1', '1.1.1.1', '2.2.2.2']) {
+      expect((await hit(trusted, ip, '172.31.250.10')).statusCode).toBe(200);
+    }
+    expect((await hit(trusted, '1.1.1.1', '172.31.250.10')).statusCode).toBe(429);
+    await Promise.all([untrusted.close(), trusted.close()]);
+  });
+});

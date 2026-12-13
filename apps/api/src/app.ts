@@ -19,7 +19,7 @@ import { createGoogleVerifier, type GoogleVerifier } from './auth/google.js';
 import { registerUserGuard } from './auth/guard.js';
 import { createArgon2Hasher, type PasswordHasher } from './auth/password.js';
 import { AuthService } from './auth/service.js';
-import { DEFAULT_PROGRESS_CONFIG, type AppConfig } from './config.js';
+import { DEFAULT_HTTP_CONFIG, DEFAULT_PROGRESS_CONFIG, type AppConfig } from './config.js';
 import { emptyCatalog, type ContentCatalog } from './content/catalog.js';
 import { mapDatabaseError } from './db/errors.js';
 import type { Database } from './db/postgres.js';
@@ -35,6 +35,8 @@ import { createPostgresProgressStore } from './repositories/progress-repository.
 import {
   DEFAULT_ACCOUNT_LIMITS,
   DELETION_REQUEST_PER_USER,
+  EXPORT_PER_USER,
+  PROFILE_PER_USER,
   accountRoutes,
   type AccountLimits,
 } from './routes/account.js';
@@ -46,7 +48,7 @@ export interface BuildAppOptions {
     AppConfig,
     'logLevel' | 'readyTimeoutMs' | 'sessionSecret' | 'trustProxy' | 'allowedOrigins'
   > &
-    Partial<Pick<AppConfig, 'progress' | 'googleClientId'>>;
+    Partial<Pick<AppConfig, 'progress' | 'googleClientId' | 'http'>>;
   db: Database;
   /** Injeta um servico de autenticacao pronto (testes de rota sem banco). */
   authService?: AuthService;
@@ -88,6 +90,9 @@ export interface BuildAppOptions {
   silent?: boolean;
 }
 
+/** Sucesso do /ready reaproveitado por este tempo (falhas nunca sao cacheadas). */
+const READY_CACHE_MS = 1000;
+
 const REDACT_PATHS = [
   'req.headers.authorization',
   'req.headers.cookie',
@@ -103,7 +108,11 @@ const REDACT_PATHS = [
 
 export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> {
   const { config, db } = opts;
+  const http = config.http ?? DEFAULT_HTTP_CONFIG;
   const app = Fastify({
+    requestTimeout: http.requestTimeoutMs,
+    keepAliveTimeout: http.keepAliveTimeoutMs,
+    connectionTimeout: http.connectionTimeoutMs,
     logger: {
       level: opts.silent ? 'silent' : config.logLevel,
       redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
@@ -115,6 +124,23 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     bodyLimit: 100 * 1024,
     trustProxy: config.trustProxy,
     disableRequestLogging: false,
+  });
+
+  // headersTimeout nao e opcao do Fastify: vai direto no http.Server (precisa ser <= requestTimeout; validado no config).
+  app.server.headersTimeout = http.headersTimeoutMs;
+
+  // H8: teto global por IP somando TODAS as rotas (o @fastify/rate-limit conta por rota). Roda antes de tudo.
+  const globalLimiter = new AttemptLimiter({ max: http.globalRatePerIpPerMin, windowMs: 60_000 });
+  app.addHook('onRequest', async (req, reply) => {
+    const slot = globalLimiter.take(req.ip);
+    if (!slot.allowed) {
+      void reply.header('retry-after', String(slot.retryAfterSec));
+      throw new AppError(
+        429,
+        'RATE_LIMITED',
+        'Muitas requisicoes. Aguarde um pouco e tente de novo.',
+      );
+    }
   });
 
   app.addHook('onSend', async (req, reply) => {
@@ -237,6 +263,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       limits: opts.accountLimits ?? DEFAULT_ACCOUNT_LIMITS,
       failuresPerEmail: loginFailuresPerEmail,
       requestGuard: guard(DELETION_REQUEST_PER_USER),
+      exportGuard: guard(EXPORT_PER_USER),
+      profileGuard: guard(PROFILE_PER_USER),
     });
     progressRoutes(v1, {
       progress,
@@ -282,25 +310,46 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     });
   }
 
-  app.get('/health', async () => ({ status: 'ok' }));
+  app.get(
+    '/health',
+    { config: { rateLimit: { max: http.healthRatePerIpPerMin, timeWindow: 60_000 } } },
+    async () => ({ status: 'ok' }),
+  );
 
-  app.get('/ready', async (req, reply) => {
-    try {
+  // H8: no maximo UM ping em voo e o resultado vale READY_CACHE_MS; mesmo sem limite por IP o banco recebe poucas consultas.
+  let readyInFlight: Promise<void> | null = null;
+  let readyOkUntil = 0;
+  const checkReady = async (): Promise<void> => {
+    if (Date.now() < readyOkUntil) return;
+    readyInFlight ??= (async () => {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('ready timeout')), config.readyTimeoutMs);
       });
       try {
         await Promise.race([db.ping(config.readyTimeoutMs), timeout]);
+        readyOkUntil = Date.now() + READY_CACHE_MS;
       } finally {
         clearTimeout(timer);
+        readyInFlight = null;
       }
-      return { status: 'ready' };
-    } catch (err) {
-      req.log.error({ err }, 'readiness check failed');
-      return reply.status(503).send(errorBody('NOT_READY', 'Servico indisponivel.'));
-    }
-  });
+    })();
+    await readyInFlight;
+  };
+
+  app.get(
+    '/ready',
+    { config: { rateLimit: { max: http.readyRatePerIpPerMin, timeWindow: 60_000 } } },
+    async (req, reply) => {
+      try {
+        await checkReady();
+        return { status: 'ready' };
+      } catch (err) {
+        req.log.error({ err }, 'readiness check failed');
+        return reply.status(503).send(errorBody('NOT_READY', 'Servico indisponivel.'));
+      }
+    },
+  );
 
   return app;
 }

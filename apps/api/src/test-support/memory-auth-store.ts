@@ -81,6 +81,39 @@ export function createMemoryAuthStore() {
       deletionMeta.delete(userId);
       return 'cancelled';
     },
+    async updateProfile(userId, patch) {
+      const u = users.get(userId);
+      if (!u || u.deletionScheduledFor) return null;
+      if (patch.displayName !== undefined) u.displayName = patch.displayName;
+      if (patch.timezone !== undefined) u.timezone = patch.timezone;
+      if (patch.locale !== undefined) u.locale = patch.locale;
+      if (patch.leftHanded !== undefined) u.leftHanded = patch.leftHanded;
+      return u;
+    },
+    async exportData(userId) {
+      return {
+        progress: {
+          state: null,
+          lessons: [],
+          reviewCards: [],
+          dailyActivity: [],
+          devices: [],
+          events: [],
+          eventsTruncated: false,
+        },
+        sessions: [...sessions.values()]
+          .filter((s) => s.userId === userId)
+          .map((s) => ({
+            clientKind: 'web' as const,
+            createdAt: s.lastSeenAt.toISOString(),
+            lastSeenAt: s.lastSeenAt.toISOString(),
+            expiresAt: s.expiresAt.toISOString(),
+            revokedAt: s.revokedAt?.toISOString() ?? null,
+          })),
+        authEvents: [],
+        syncBatches: [],
+      };
+    },
   };
   return { store, account, users, sessions };
 }

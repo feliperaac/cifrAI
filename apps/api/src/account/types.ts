@@ -1,3 +1,6 @@
+import type { AccountExport, ProfileUpdateRequest } from '@cifrai/shared';
+import type { UserRecord } from '../auth/types.js';
+
 /** Recusa do banco (V024): a chave HMAC difere da impressao ja registrada para a versao. Falha de configuracao, nao se repete. */
 export const KEY_MISMATCH = 'key_mismatch';
 
@@ -25,6 +28,12 @@ export interface AccountStore {
   ): Promise<ScheduledDeletion | null>;
   /** So cancela o que foi pedido pelo proprio titular e ainda esta dentro da janela (`scheduled_for > now`). */
   cancelDeletion(userId: string, now: Date): Promise<CancelDeletionResult>;
+  /** Aplica so os campos presentes; `null` se a conta nao existe mais. Nunca toca e-mail, nascimento nem credenciais. */
+  updateProfile(userId: string, patch: ProfileUpdateRequest, now: Date): Promise<UserRecord | null>;
+  /** Dados do proprio titular (`WHERE user_id = $1`), sem o bloco `profile` (vem do UserRecord) nem `format`/`exportedAt`. */
+  exportData(
+    userId: string,
+  ): Promise<Pick<AccountExport, 'progress' | 'sessions' | 'authEvents' | 'syncBatches'>>;
 }
 
 /** Lado do agendador (papel `cifrai_scheduler`, V022): lista e execucao das exclusoes vencidas. */

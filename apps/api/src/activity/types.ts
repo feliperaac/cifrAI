@@ -12,7 +12,9 @@ export type AuthEventType =
   | 'google_signup'
   | 'logout'
   | 'deletion_requested'
-  | 'deletion_cancelled';
+  | 'deletion_cancelled'
+  | 'account_export'
+  | 'profile_update';
 
 /** Motivos de `login_failed` (`ck_user_auth_events_reason`, V017): conta em exclusao agendada usa `pending_deletion`;
  * `deletion_not_pending` (V023) e o cancelamento de exclusao com credencial certa sem exclusao cancelavel. */

@@ -1,5 +1,6 @@
 // F1-26.5: exclusao de conta pelo titular nas rotas HTTP (stores em memoria; o banco real e a integracao).
 import type { FastifyInstance } from 'fastify';
+import { AccountExportSchema } from '@cifrai/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AccountService } from '../account/service.js';
 import { buildApp } from '../app.js';
@@ -251,5 +252,140 @@ describe('DELETE /v1/account/deletion', () => {
       );
     }
     expect(codes).toEqual([401, 429]);
+  });
+});
+
+describe('GET /v1/account/export', () => {
+  const get = (s: Awaited<ReturnType<typeof setup>>, cookie?: string) =>
+    s.app.inject({
+      method: 'GET',
+      url: '/v1/account/export',
+      headers: { host: HOST },
+      ...(cookie ? { cookies: { '__Host-cifrai_sid': cookie } } : {}),
+    });
+
+  it('sem sessao: 401 no formato unico', async () => {
+    const s = await setup();
+    const res = await get(s);
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.code).toBeTruthy();
+  });
+
+  it('devolve so os dados do titular, sem hash, token nem dados de outro usuario', async () => {
+    const s = await setup();
+    const a = await s.register(EMAIL);
+    await s.register('f1-26-5-outro@example.invalid');
+    const res = await get(s, a.cookie);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['content-disposition']).toContain('attachment');
+    const out = AccountExportSchema.parse(res.json());
+    expect(out.profile).toMatchObject({
+      id: a.id,
+      email: EMAIL,
+      birthDate: '1990-01-15',
+      hasPassword: true,
+      hasGoogleLogin: false,
+    });
+    expect(out.sessions).toHaveLength(1);
+    expect(res.body).not.toContain('argon2');
+    expect(res.body).not.toContain(a.cookie);
+    expect(res.body).not.toContain('outro@example');
+    expect(res.body).not.toMatch(/token_?hash|passwordHash|googleSub/i);
+  });
+
+  it('audita account_export e inclui authEvents/syncBatches (vazios no fake)', async () => {
+    const s = await setup();
+    const a = await s.register(EMAIL);
+    const out = AccountExportSchema.parse((await get(s, a.cookie)).json());
+    expect(out.authEvents).toEqual([]);
+    expect(out.syncBatches).toEqual([]);
+    expect(s.authEvents.filter((e) => e.type === 'account_export')).toEqual([
+      expect.objectContaining({ userId: a.id, clientKind: 'web' }),
+    ]);
+  });
+
+  it('limite por usuario: a 6a exportacao na hora recebe 429', async () => {
+    const s = await setup();
+    const a = await s.register(EMAIL);
+    for (let i = 0; i < 5; i++) expect((await get(s, a.cookie)).statusCode).toBe(200);
+    const res = await get(s, a.cookie);
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error.code).toBe('RATE_LIMITED');
+  });
+});
+
+describe('PATCH /v1/account/profile', () => {
+  const patch = (s: Awaited<ReturnType<typeof setup>>, payload: object, cookie?: string) =>
+    s.app.inject({
+      method: 'PATCH',
+      url: '/v1/account/profile',
+      payload,
+      headers: SAME_ORIGIN,
+      ...(cookie ? { cookies: { '__Host-cifrai_sid': cookie } } : {}),
+    });
+
+  it('sem sessao: 401; corpo vazio, campo desconhecido ou fuso invalido: 400', async () => {
+    const s = await setup();
+    const a = await s.register(EMAIL);
+    expect((await patch(s, { displayName: 'X' })).statusCode).toBe(401);
+    for (const bad of [
+      {},
+      { email: 'novo@example.invalid' },
+      { birthDate: '2000-01-01' },
+      { timezone: 'Marte/Olympus' },
+      { locale: 'portugues' },
+      { displayName: 'x'.repeat(81) },
+    ]) {
+      const res = await patch(s, bad, a.cookie);
+      expect(res.statusCode, JSON.stringify(bad)).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION_ERROR');
+    }
+  });
+
+  it('corrige nome, fuso, idioma e canhoto; ausente nao altera; vazio limpa o nome; /me reflete', async () => {
+    const s = await setup();
+    const a = await s.register(EMAIL);
+    const res = await patch(
+      s,
+      { displayName: '  Maria  ', timezone: 'America/Sao_Paulo', leftHanded: true },
+      a.cookie,
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.json().user).toMatchObject({
+      id: a.id,
+      displayName: 'Maria',
+      timezone: 'America/Sao_Paulo',
+      leftHanded: true,
+      locale: 'pt-BR',
+    });
+    const cleared = await patch(s, { displayName: '' }, a.cookie);
+    expect(cleared.json().user).toMatchObject({ displayName: null, timezone: 'America/Sao_Paulo' });
+    const me = await s.app.inject({
+      method: 'GET',
+      url: '/v1/auth/me',
+      headers: { host: HOST },
+      cookies: { '__Host-cifrai_sid': a.cookie },
+    });
+    expect(me.json().user).toMatchObject({ displayName: null, leftHanded: true });
+    expect(s.logs()).not.toContain(EMAIL);
+    expect(s.logs()).toContain('account.profile.updated');
+    const audited = s.authEvents.filter((e) => e.type === 'profile_update');
+    expect(audited).toHaveLength(2);
+    expect(audited[0]).toMatchObject({ userId: a.id, clientKind: 'web' });
+    expect(JSON.stringify(audited)).not.toContain('Maria');
+  });
+
+  it('exige a mesma origem (CSRF)', async () => {
+    const s = await setup();
+    const a = await s.register(EMAIL);
+    const res = await s.app.inject({
+      method: 'PATCH',
+      url: '/v1/account/profile',
+      payload: { leftHanded: true },
+      headers: { host: HOST, origin: 'https://evil.test' },
+      cookies: { '__Host-cifrai_sid': a.cookie },
+    });
+    expect(res.statusCode).toBe(403);
   });
 });

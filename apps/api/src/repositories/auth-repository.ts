@@ -3,7 +3,7 @@ import { isUniqueViolation } from '../db/errors.js';
 import type { Database, PoolClient } from '../db/postgres.js';
 import { AppError } from '../errors.js';
 
-interface UserRow {
+export interface UserRow {
   id: string;
   email: string;
   password_hash: string | null;
@@ -19,11 +19,11 @@ interface UserRow {
   deletion_scheduled_for: Date | null;
 }
 
-const USER_COLUMNS = `u.id, u.email, u.password_hash, u.google_sub, u.display_name, u.birth_date,
+export const USER_COLUMNS = `u.id, u.email, u.password_hash, u.google_sub, u.display_name, u.birth_date,
        u.guardian_consent_at, u.timezone, u.locale, u.left_handed, u.created_at, u.disabled_at,
        u.deletion_scheduled_for`;
 
-const toUser = (r: UserRow): UserRecord => ({
+export const toUser = (r: UserRow): UserRecord => ({
   id: r.id,
   email: r.email,
   passwordHash: r.password_hash,

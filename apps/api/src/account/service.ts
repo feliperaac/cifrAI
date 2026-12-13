@@ -1,6 +1,9 @@
 import {
   DELETION_WINDOW_DAYS,
+  ACCOUNT_EXPORT_FORMAT,
+  type AccountExport,
   type AuthUser,
+  type ProfileUpdateRequest,
   type DeletionCancelRequest,
   type DeletionRequest,
 } from '@cifrai/shared';
@@ -14,6 +17,7 @@ import { REAUTH_MAX_AGE_SECONDS, type GoogleVerifier } from '../auth/google.js';
 import type { PasswordHasher } from '../auth/password.js';
 import type { AuthStore, ClientKind, UserRecord } from '../auth/types.js';
 import { AppError } from '../errors.js';
+import { toAuthUser } from '../auth/service.js';
 import type { AccountStore } from './types.js';
 
 const REAUTH_FRESH = { maxAgeSeconds: REAUTH_MAX_AGE_SECONDS };
@@ -70,6 +74,64 @@ export class AccountService {
     if (record?.passwordHash) return this.deps.hasher.verify(record.passwordHash, password);
     await this.deps.hasher.verifyDummy(password);
     return false;
+  }
+
+  /** Correcao de dados (LGPD art. 18, III). Auditoria: `profile_update` em user_auth_events (sem quais campos nem valores; so origem). */
+  async updateProfile(
+    user: AuthUser,
+    patch: ProfileUpdateRequest,
+    origin: RequestOrigin = UNKNOWN_ORIGIN,
+    clientKind: ClientKind | null = null,
+  ): Promise<{ user: AuthUser; changed: string[] }> {
+    const updated = await this.deps.store.updateProfile(user.id, patch, this.now());
+    if (!updated) throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
+    const changed = Object.entries(patch)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k);
+    await this.activity.recordAuthEvent({
+      type: 'profile_update',
+      userId: user.id,
+      clientKind,
+      ...origin,
+    });
+    return { user: toAuthUser(updated), changed };
+  }
+
+  async exportData(
+    user: AuthUser,
+    origin: RequestOrigin = UNKNOWN_ORIGIN,
+    clientKind: ClientKind | null = null,
+  ): Promise<AccountExport> {
+    const record = await this.deps.auth.findUserByEmail(user.email);
+    if (!record || record.id !== user.id) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Sessao invalida ou expirada.');
+    }
+    const data = await this.deps.store.exportData(user.id);
+    // Depois da leitura: o proprio export nao lista a si mesmo, mas aparece nos seguintes.
+    await this.activity.recordAuthEvent({
+      type: 'account_export',
+      userId: user.id,
+      clientKind,
+      ...origin,
+    });
+    return {
+      format: ACCOUNT_EXPORT_FORMAT,
+      exportedAt: this.now().toISOString(),
+      profile: {
+        id: record.id,
+        email: record.email,
+        displayName: record.displayName,
+        birthDate: record.birthDate,
+        guardianConsentAt: record.guardianConsentAt?.toISOString() ?? null,
+        timezone: record.timezone,
+        locale: record.locale,
+        leftHanded: record.leftHanded,
+        createdAt: record.createdAt.toISOString(),
+        hasPassword: record.passwordHash !== null,
+        hasGoogleLogin: record.googleSub !== null,
+      },
+      ...data,
+    };
   }
 
   async requestDeletion(

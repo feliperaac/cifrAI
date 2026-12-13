@@ -4,6 +4,9 @@ import {
   DeletionCancelledResponseSchema,
   DeletionRequestSchema,
   DeletionScheduledResponseSchema,
+  AccountExportSchema,
+  ProfileUpdateRequestSchema,
+  ProfileUpdateResponseSchema,
 } from '@cifrai/shared';
 import type { FastifyInstance } from 'fastify';
 import { originOf } from '../activity/origin.js';
@@ -18,12 +21,21 @@ export interface AccountLimits {
   requestPerIp: { max: number; windowMs: number };
   /** `DELETE /v1/account/deletion`, por IP. */
   cancelPerIp: { max: number; windowMs: number };
+  /** `GET /v1/account/export` e `PATCH /v1/account/profile`, por IP (o limite por usuario fica nas guardas). */
+  exportPerIp: { max: number; windowMs: number };
+  profilePerIp: { max: number; windowMs: number };
 }
 
 export const DEFAULT_ACCOUNT_LIMITS: AccountLimits = {
   requestPerIp: { max: 10, windowMs: 60 * 60 * 1000 },
   cancelPerIp: { max: 20, windowMs: 15 * 60 * 1000 },
+  exportPerIp: { max: 20, windowMs: 60 * 60 * 1000 },
+  profilePerIp: { max: 60, windowMs: 60 * 60 * 1000 },
 };
+
+/** Exportacao e pesada (varias leituras): 5 por hora por usuario. Correcao de perfil: 30 por hora. */
+export const EXPORT_PER_USER = { max: 5, windowMs: 60 * 60 * 1000 };
+export const PROFILE_PER_USER = { max: 30, windowMs: 60 * 60 * 1000 };
 
 /** Limite por usuario do pedido de exclusao (ADR-0007: 5/hora); usado pelo app.ts ao criar a guarda. */
 export const DELETION_REQUEST_PER_USER = { max: 5, windowMs: 60 * 60 * 1000 };
@@ -33,6 +45,8 @@ export interface AccountRoutesOptions {
   limits: AccountLimits;
   /** Guarda de sessao com o limite por usuario, para `preParsing` do POST. */
   requestGuard: UserHook;
+  exportGuard: UserHook;
+  profileGuard: UserHook;
   /** Limitador de falhas por e-mail COMPARTILHADO com o login (N5): mesmo orcamento, sem somar tentativas. */
   failuresPerEmail: AttemptLimiter;
 }
@@ -72,6 +86,40 @@ export function accountRoutes(app: FastifyInstance, opts: AccountRoutesOptions):
         }
         throw err;
       }
+    },
+  );
+
+  app.get(
+    '/v1/account/export',
+    { config: rateLimitConfig(limits.exportPerIp), preParsing: [opts.exportGuard] },
+    async (req, reply) => {
+      const kind = req.credential.via === 'bearer' ? 'native' : 'web';
+      const out = AccountExportSchema.parse(
+        await account.exportData(req.authUser, originOf(req), kind),
+      );
+      req.log.info(
+        { userId: req.authUser.id, events: out.progress.events.length },
+        'account.export.generated',
+      );
+      void reply.header('cache-control', 'no-store');
+      void reply.header(
+        'content-disposition',
+        `attachment; filename="cifrai-meus-dados-${out.exportedAt.slice(0, 10)}.json"`,
+      );
+      return out;
+    },
+  );
+
+  app.patch(
+    '/v1/account/profile',
+    { config: rateLimitConfig(limits.profilePerIp), preParsing: [opts.profileGuard] },
+    async (req, reply) => {
+      const patch = ProfileUpdateRequestSchema.parse(req.body);
+      const kind = req.credential.via === 'bearer' ? 'native' : 'web';
+      const out = await account.updateProfile(req.authUser, patch, originOf(req), kind);
+      req.log.info({ userId: req.authUser.id, fields: out.changed }, 'account.profile.updated');
+      void reply.header('cache-control', 'no-store');
+      return ProfileUpdateResponseSchema.parse({ user: out.user });
     },
   );
 

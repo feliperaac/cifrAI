@@ -1,7 +1,7 @@
 import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
-import { serializeError } from './log-serializers.js';
+import { serializeError, serializeRequest, truncateIp } from './log-serializers.js';
 
 const EMAIL = 'maria.secreta@example.com';
 const HASH = '$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo';
@@ -112,5 +112,22 @@ describe('serializeRequest / stripQuery (B2)', () => {
     });
     expect(out.url).toBe('/admin-api/audit');
     expect(JSON.stringify(out)).not.toContain('target=');
+  });
+});
+
+describe('truncateIp (H7)', () => {
+  it('trunca IPv4 em /24, IPv4 mapeado e IPv6 em /48', () => {
+    expect(truncateIp('203.0.113.77')).toBe('203.0.113.x');
+    expect(truncateIp('::ffff:203.0.113.77')).toBe('203.0.113.x');
+    expect(truncateIp('2001:db8:1:2:3:4:5:6')).toBe('2001:db8:1::/48');
+    expect(truncateIp('2001:db8::1')).toBe('2001:db8::/48');
+    expect(truncateIp(undefined)).toBeUndefined();
+  });
+
+  it('serializeRequest nunca expoe o IP completo', () => {
+    expect(serializeRequest({ method: 'GET', url: '/x?q=1', ip: '198.51.100.9' })).toMatchObject({
+      url: '/x',
+      remoteAddress: '198.51.100.x',
+    });
   });
 });

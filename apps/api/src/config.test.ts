@@ -109,6 +109,37 @@ describe('loadConfig', () => {
     expect(loadConfig(valid).trustProxy).toBe(false);
   });
 
+  it('H3b/H8: timeouts e limites HTTP com defaults seguros, por env e validados entre si', () => {
+    expect(loadConfig(valid).http).toMatchObject({
+      requestTimeoutMs: 30000,
+      headersTimeoutMs: 10000,
+      keepAliveTimeoutMs: 125000,
+      connectionTimeoutMs: 130000,
+      globalRatePerIpPerMin: 300,
+    });
+    const c = loadConfig({
+      ...valid,
+      HTTP_REQUEST_TIMEOUT_MS: '60000',
+      HTTP_HEADERS_TIMEOUT_MS: '5000',
+      GLOBAL_RATE_PER_IP_PER_MIN: '120',
+    });
+    expect(c.http).toMatchObject({
+      requestTimeoutMs: 60000,
+      headersTimeoutMs: 5000,
+      globalRatePerIpPerMin: 120,
+    });
+    expect(() => loadConfig({ ...valid, HTTP_HEADERS_TIMEOUT_MS: '40000' })).toThrow(
+      /HTTP_HEADERS_TIMEOUT_MS/,
+    );
+    expect(() => loadConfig({ ...valid, HTTP_KEEPALIVE_TIMEOUT_MS: '130000' })).toThrow(
+      /HTTP_KEEPALIVE_TIMEOUT_MS/,
+    );
+    expect(() => loadConfig({ ...valid, HTTP_REQUEST_TIMEOUT_MS: '10' })).toThrow(ConfigError);
+    expect(loadConfig({ ...valid, HTTP_CONNECTION_TIMEOUT_MS: '0' }).http.connectionTimeoutMs).toBe(
+      0,
+    );
+  });
+
   it('TRUST_PROXY: aceita false, IPv4/IPv6, CIDR e apelidos; rejeita true e lixo', () => {
     const tp = (v: string) => loadConfig({ ...valid, TRUST_PROXY: v }).trustProxy;
     expect(tp('false')).toBe(false);

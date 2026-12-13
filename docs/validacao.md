@@ -39,7 +39,7 @@ Código de saída: `0` tudo ok; `1` alguma etapa falhou (o resumo diz qual); `2`
   (ainda não existe `compose.prod.yaml`).
 - Currículo na imagem prod: o estágio `prod` do `api.Dockerfile` copia `packages/content/units` para `/app/content/units`
   (root, somente leitura para `node`) e define `CONTENT_DIR`; a API recusa subir sem o diretório. `compose.dev.yaml` aponta
-  `CONTENT_DIR` para o bind mount `/repo/packages/content/units`. Com `units` só com `.gitkeep`, o catálogo sobe vazio.
+  `CONTENT_DIR` para o bind mount `/repo/packages/content/units`. `CONTENT_EXTRA_DIRS` (só dev; a API recusa em produção) soma diretórios extras, ex.: `dev-units` (u97..u99) para o web com `VITE_DEV_FIXTURES=1`.
 - Node diferente de 24: apenas avisa. pnpm é procurado em `~/.local/bin` se não estiver no PATH.
 - O script nunca executa `flyway clean`, `DROP` ou `TRUNCATE` no banco do stack dev.
 - `--db` **não toca no banco do stack dev**: sobe um Postgres efêmero e isolado (projeto compose `cifrai-dbtest`, `compose.yaml` + `compose.dev.yaml` + `infra/compose.dbtest.yaml`, sem porta publicada, senhas aleatórias geradas por execução, `.env` não lido), roda `migrate`, `info` e `validate` do Flyway, `db/tests/app-privileges.mjs`, `db/tests/progress-model.mjs` e os testes de integração da API (`auth` e `progress`), e sempre o remove ao final (`down -v`, trap).

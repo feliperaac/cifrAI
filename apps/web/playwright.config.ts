@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 
-// Servidor de dev próprio e efêmero (porta 5199): o catálogo/lição de fixture só existe com
-// import.meta.env.DEV. A API é redirecionada para uma porta sem serviço e, além disso, bloqueada
+// Servidor de dev próprio e efêmero (porta 5199): o catálogo/lição de fixture só existe em DEV com VITE_DEV_FIXTURES=1 (ligado abaixo), e
+// o conteúdo real fica de fora. A API é redirecionada para uma porta sem serviço e, além disso, bloqueada
 // em e2e/fixtures.ts: o teste nunca toca o stack dev nem o banco.
 const PORT = 5199;
 
@@ -28,6 +28,10 @@ export default defineConfig({
     url: `http://localhost:${PORT}/health`,
     reuseExistingServer: false,
     timeout: 60_000,
-    env: { API_PROXY_TARGET: 'http://127.0.0.1:9', VITE_CACHE_DIR: 'node_modules/.vite-e2e' },
+    env: {
+      VITE_DEV_FIXTURES: '1',
+      API_PROXY_TARGET: 'http://127.0.0.1:9',
+      VITE_CACHE_DIR: 'node_modules/.vite-e2e',
+    },
   },
 });

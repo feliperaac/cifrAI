@@ -95,18 +95,40 @@ export const emptyCatalog = (): ContentCatalog => buildCatalog([], null);
  * Carrega e valida `units/*.json` com o mesmo validador do `content:validate`. Diretório ausente ou
  * conteúdo inválido derruba a subida: um catálogo vazio por engano faria o sync rejeitar (de forma
  * definitiva) eventos legítimos. Diretório existente e vazio é válido (ainda não há currículo).
+ *
+ * `extraDirs` (só dev, `CONTENT_EXTRA_DIRS`) acrescenta unidades de outros diretórios, cada um
+ * validado à parte (ex.: `dev-units`, as unidades de fixture u97..u99 do web). O curso e a ordem
+ * vêm do diretório principal; um ID de unidade repetido entre diretórios derruba a subida.
  */
-export function loadContentCatalog(dir: string = DEFAULT_CONTENT_DIR): ContentCatalog {
-  if (!existsSync(dir)) {
-    throw new ContentLoadError([`diretorio de conteudo nao encontrado (CONTENT_DIR)`]);
+export function loadContentCatalog(
+  dir: string = DEFAULT_CONTENT_DIR,
+  extraDirs: readonly string[] = [],
+): ContentCatalog {
+  const units: Unit[] = [];
+  let courseId: string | null = null;
+  for (const [index, d] of [dir, ...extraDirs].entries()) {
+    if (!existsSync(d)) {
+      throw new ContentLoadError([
+        index === 0
+          ? `diretorio de conteudo nao encontrado (CONTENT_DIR)`
+          : `diretorio de conteudo extra nao encontrado (CONTENT_EXTRA_DIRS)`,
+      ]);
+    }
+    const result = validateUnitsDir(d);
+    if (!result.ok) {
+      throw new ContentLoadError(
+        result.issues
+          .slice(0, 5)
+          .map((i) => `${i.file}${i.path ? ` > ${i.path}` : ''}: ${i.message}`),
+      );
+    }
+    if (index === 0) courseId = result.course?.id ?? null;
+    for (const unit of result.course?.units ?? []) {
+      if (units.some((u) => u.id === unit.id)) {
+        throw new ContentLoadError([`unidade ${unit.id} repetida entre os diretorios de conteudo`]);
+      }
+      units.push(unit);
+    }
   }
-  const result = validateUnitsDir(dir);
-  if (!result.ok) {
-    throw new ContentLoadError(
-      result.issues
-        .slice(0, 5)
-        .map((i) => `${i.file}${i.path ? ` > ${i.path}` : ''}: ${i.message}`),
-    );
-  }
-  return buildCatalog(result.course?.units ?? [], result.course?.id ?? null);
+  return buildCatalog(units, courseId);
 }

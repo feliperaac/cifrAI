@@ -17,7 +17,7 @@ async function main(): Promise<void> {
 
   let catalog;
   try {
-    catalog = loadContentCatalog(config.contentDir ?? DEFAULT_CONTENT_DIR);
+    catalog = loadContentCatalog(config.contentDir ?? DEFAULT_CONTENT_DIR, config.contentExtraDirs);
   } catch (err) {
     if (err instanceof ContentLoadError) {
       console.error(JSON.stringify({ level: 'fatal', msg: err.message }));

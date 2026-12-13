@@ -14,13 +14,14 @@ export type CatalogUnit = Pick<Unit, 'id' | 'title' | 'description'> & {
 export type CurriculumLoader = () => Promise<CatalogUnit[]>;
 
 /**
- * Fonte do currículo, substituível (API de conteúdo, F1-08/F1-15). Em produção ainda não há
- * conteúdo, então devolve vazio ("Em breve"). Em DEV serve o catálogo de fixture; o import
- * dinâmico sai do bundle de produção.
+ * Fonte do currículo: o conteúdo real (`packages/content/units`) empacotado no build, um chunk por
+ * unidade. Só em DEV com `VITE_DEV_FIXTURES=1` serve o catálogo de fixture (u97..u99, usado pelo E2E);
+ * a condição é constante no build, então os fixtures não entram no bundle de produção.
  */
-export const defaultCurriculumLoader: CurriculumLoader = import.meta.env.DEV
-  ? async () => (await import('../pages/dev/fixtureCatalog')).devCatalog
-  : () => Promise.resolve([]);
+export const defaultCurriculumLoader: CurriculumLoader =
+  import.meta.env.DEV && import.meta.env.VITE_DEV_FIXTURES === '1'
+    ? async () => (await import('../pages/dev/fixtureCatalog')).devCatalog
+    : () => import('../content/realContent').then((m) => m.realContentLoaders.curriculum());
 
 export type CurriculumLoad =
   | { status: 'loading' }

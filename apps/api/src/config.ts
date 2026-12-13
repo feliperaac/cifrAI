@@ -77,6 +77,9 @@ const envObject = z.object({
   READY_TIMEOUT_MS: opt(z.coerce.number().int().min(100).max(30000).default(2000)),
   // Curriculo como codigo (packages/content/units). Padrao: ../../packages/content/units a partir do cwd.
   CONTENT_DIR: opt(z.string().optional()),
+  // So dev/test: diretorios extras de conteudo (separados por virgula), ex.: as unidades de fixture
+  // u97..u99 (`packages/content/dev-units`) quando o web roda com VITE_DEV_FIXTURES=1. Recusado em producao.
+  CONTENT_EXTRA_DIRS: opt(z.string().default('')),
   // Parametros do sync (ADR-0002); os padroes sao os aceitos pelo usuario.
   STREAK_BACKFILL_DAYS: opt(z.coerce.number().int().min(0).max(60).default(7)),
   GUEST_CLAIM_MAX_AGE_DAYS: opt(z.coerce.number().int().min(1).max(365).default(30)),
@@ -106,6 +109,7 @@ export interface AppConfig {
   readyTimeoutMs: number;
   /** Diretorio das unidades de conteudo; undefined = padrao relativo ao cwd. */
   contentDir: string | undefined;
+  contentExtraDirs: string[];
   progress: ProgressConfig;
 }
 
@@ -155,6 +159,9 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
   if (!isSet(env.DATABASE_URL) && !isSet(env.PG_PASSWORD)) {
     problems.push('PG_PASSWORD: defina PG_PASSWORD (ou DATABASE_URL)');
   }
+  if (parsed.success && parsed.data.NODE_ENV === 'production' && isSet(env.CONTENT_EXTRA_DIRS)) {
+    problems.push('CONTENT_EXTRA_DIRS: nao permitido em producao (conteudo de fixture so em dev)');
+  }
   if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
   const e = parsed.data;
   return {
@@ -179,6 +186,9 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       .filter((o) => o !== ''),
     readyTimeoutMs: e.READY_TIMEOUT_MS,
     contentDir: e.CONTENT_DIR,
+    contentExtraDirs: e.CONTENT_EXTRA_DIRS.split(',')
+      .map((d) => d.trim())
+      .filter((d) => d !== ''),
     progress: {
       streakBackfillDays: e.STREAK_BACKFILL_DAYS,
       guestClaimMaxAgeDays: e.GUEST_CLAIM_MAX_AGE_DAYS,

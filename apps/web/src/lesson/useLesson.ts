@@ -10,21 +10,23 @@ export type LessonLoad =
 export type LessonLoader = (lessonId: string) => Promise<Lesson | null>;
 
 /**
- * Fonte de lições. Em produção ainda não há API de conteúdo (pendência), então devolve `null`
- * (estado "não encontrada"). Em DEV serve a lição de fixture; o import dinâmico sai do bundle de produção.
+ * Fonte de lições: conteúdo real empacotado (um chunk por unidade). Só em DEV com `VITE_DEV_FIXTURES=1`
+ * serve a lição de fixture; a condição é constante no build, então o fixture sai do bundle de produção.
  */
-export const defaultLessonLoader: LessonLoader = import.meta.env.DEV
-  ? async (lessonId) => {
-      const [{ devLesson }, { devCatalog }] = await Promise.all([
-        import('../pages/dev/fixtureLessons'),
-        import('../pages/dev/fixtureCatalog'),
-      ]);
-      if (devLesson.id === lessonId) return devLesson;
-      // As demais lições do catálogo de dev reaproveitam os exercícios da lição de fixture.
-      const entry = devCatalog.flatMap((u) => u.lessons).find((l) => l.id === lessonId);
-      return entry === undefined ? null : { ...devLesson, ...entry };
-    }
-  : () => Promise.resolve(null);
+export const defaultLessonLoader: LessonLoader =
+  import.meta.env.DEV && import.meta.env.VITE_DEV_FIXTURES === '1'
+    ? async (lessonId) => {
+        const [{ devLesson }, { devCatalog }] = await Promise.all([
+          import('../pages/dev/fixtureLessons'),
+          import('../pages/dev/fixtureCatalog'),
+        ]);
+        if (devLesson.id === lessonId) return devLesson;
+        // As demais lições do catálogo de dev reaproveitam os exercícios da lição de fixture.
+        const entry = devCatalog.flatMap((u) => u.lessons).find((l) => l.id === lessonId);
+        return entry === undefined ? null : { ...devLesson, ...entry };
+      }
+    : (lessonId) =>
+        import('../content/realContent').then((m) => m.realContentLoaders.lesson(lessonId));
 
 export function useLesson(
   lessonId: string | undefined,

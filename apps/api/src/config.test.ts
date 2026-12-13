@@ -7,6 +7,19 @@ const valid = {
 };
 
 describe('loadConfig', () => {
+  it('CONTENT_EXTRA_DIRS: lista em dev/test, vazia por padrao e recusada em producao', () => {
+    expect(loadConfig(valid).contentExtraDirs).toEqual([]);
+    expect(
+      loadConfig({ ...valid, NODE_ENV: 'development', CONTENT_EXTRA_DIRS: ' /a , /b ,' })
+        .contentExtraDirs,
+    ).toEqual(['/a', '/b']);
+    expect(() =>
+      loadConfig({ ...valid, NODE_ENV: 'production', CONTENT_EXTRA_DIRS: '/a' }),
+    ).toThrow(ConfigError);
+    // NODE_ENV ausente tambem e producao.
+    expect(() => loadConfig({ ...valid, CONTENT_EXTRA_DIRS: '/a' })).toThrow(ConfigError);
+  });
+
   it('GOOGLE_CLIENT_ID e opcional: ausente ou vazio = login Google desligado', () => {
     expect(loadConfig(valid).googleClientId).toBeUndefined();
     expect(loadConfig({ ...valid, GOOGLE_CLIENT_ID: '' }).googleClientId).toBeUndefined();

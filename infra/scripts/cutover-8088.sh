@@ -90,12 +90,18 @@ const { Client } = require("pg");
 
 smoke() {
   local host; host="$(env_val SITE_ADDRESS)"; host="${host:-localhost}"; host="${host#https://}"; host="${host%%[:/]*}"
-  local c=(curl -sk --max-time 5 --resolve "$host:$HSP:127.0.0.1") u="https://$host:$HSP" fim=$((SECONDS + 90)) h
-  until [ "$("${c[@]}" -o /dev/null -w '%{http_code}' "$u/api/ready" || true)" = 200 ]; do [ "$SECONDS" -lt "$fim" ] || return 1; sleep 2; done
-  [ "$("${c[@]}" -o /dev/null -w '%{http_code}' "$u/")" = 200 ] || return 1
-  [ "$("${c[@]}" -o /dev/null -w '%{http_code}' "$u/src/main.tsx")" = 404 ] || return 1
+  local c=(curl -sk --max-time 5 --resolve "$host:$HSP:127.0.0.1") u="https://$host:$HSP" fim=$((SECONDS + 90)) h code
+  until [ "$("${c[@]}" -o /dev/null -w '%{http_code}' "$u/api/ready" || true)" = 200 ]; do
+    [ "$SECONDS" -lt "$fim" ] || { echo "    smoke: /api/ready nao chegou a 200 em 90 s (host=$host)" >&2; return 1; }
+    sleep 2
+  done
+  code="$("${c[@]}" -o /dev/null -w '%{http_code}' "$u/" || true)"
+  [ "$code" = 200 ] || { echo "    smoke: / devolveu $code (esperado 200)" >&2; return 1; }
+  code="$("${c[@]}" -o /dev/null -w '%{http_code}' "$u/src/main.tsx" || true)"
+  [ "$code" = 404 ] || { echo "    smoke: /src/main.tsx devolveu $code (esperado 404)" >&2; return 1; }
   h="$("${c[@]}" -D - -o /dev/null "$u/" | tr -d '\r' | tr 'A-Z' 'a-z')"
-  grep -q '^content-security-policy:' <<<"$h" && grep -q '^strict-transport-security:' <<<"$h" || return 1
+  grep -q '^content-security-policy:' <<<"$h" || { echo "    smoke: sem cabecalho content-security-policy" >&2; return 1; }
+  grep -q '^strict-transport-security:' <<<"$h" || { echo "    smoke: sem cabecalho strict-transport-security" >&2; return 1; }
   echo "    smoke ok: /api/ready 200, / 200, /src/main.tsx 404, CSP e HSTS presentes ($host:$HSP)"
 }
 
@@ -138,7 +144,10 @@ apply() {
     echo "FALHA na troca; revertendo automaticamente" >&2; rollback; die "cutover falhou e foi revertido (downtime ate aqui: $((SECONDS - t0)) s)"
   fi
   "${PROD[@]}" ps
-  if ! smoke; then echo "FALHA no smoke; revertendo automaticamente" >&2; rollback; die "smoke falhou e o cutover foi revertido"; fi
+  if ! smoke; then
+    echo "FALHA no smoke; ultimas linhas dos logs (sem segredos de ambiente) antes de reverter:" >&2
+    "${PROD[@]}" logs --no-color --tail 25 proxy api 2>&1 | cut -c1-220 >&2 || true
+    echo "FALHA no smoke; revertendo automaticamente" >&2; rollback; die "smoke falhou e o cutover foi revertido"; fi
   printf 'current=prod\n' >>"$STATE"
   info "CUTOVER CONCLUIDO em $((SECONDS - t0)) s de janela. Rollback: $0 rollback"
 }

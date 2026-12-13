@@ -95,7 +95,7 @@ const envObject = z.object({
   SYNC_RATE_PER_USER_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(30)),
   SYNC_RATE_PER_IP_PER_MIN: opt(z.coerce.number().int().min(1).max(10000).default(60)),
   // Agendador in-process (F1-26.6f/A1): exclusoes vencidas e purga de logs. Independe do ADMIN_ENABLED; exige
-  // PG_BACKOFFICE_PASSWORD e DELETION_HMAC_KEY. Vazio = ligado em producao, desligado em dev/test. UMA replica (o lock
+  // PG_SCHEDULER_PASSWORD (papel cifrai_scheduler) e DELETION_HMAC_KEY. Vazio = ligado em producao, desligado em dev/test. UMA replica (o lock
   // advisory evita execucao dupla, mas o agendador nao foi pensado para varias).
   SCHEDULER_ENABLED: opt(z.string().default('')),
   SCHEDULER_DELETIONS_INTERVAL_SECONDS: opt(z.coerce.number().int().min(5).max(86400).default(60)),
@@ -117,6 +117,9 @@ export function parseSchedulerMode(
   if (['0', 'false', 'no'].includes(v)) return 'off';
   return 'invalid';
 }
+
+/** Texto fixo de reconhecimento exigido junto de `DELETION_EXECUTOR_EXTERNAL=1` (N3). */
+export const EXTERNAL_EXECUTOR_ACK = 'executor-externo-existe-e-e-monitorado';
 
 const isSet = (v: string | undefined) => v !== undefined && v.trim() !== '';
 
@@ -228,14 +231,15 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
         problems.push(
           'SCHEDULER_ENABLED: desligado em producao deixa a exclusao de conta sem executor; use um executor externo e declare DELETION_EXECUTOR_EXTERNAL=1',
         );
+      } else if ((env.DELETION_EXECUTOR_EXTERNAL_ACK ?? '').trim() !== EXTERNAL_EXECUTOR_ACK) {
+        // N3: hoje NAO existe executor externo no repositorio; declarar um exige reconhecer o risco por escrito.
+        problems.push(
+          `DELETION_EXECUTOR_EXTERNAL_ACK: com DELETION_EXECUTOR_EXTERNAL=1 defina DELETION_EXECUTOR_EXTERNAL_ACK=${EXTERNAL_EXECUTOR_ACK} (confirma que um executor externo existe, roda e e monitorado)`,
+        );
       }
     } else if (mode === 'on') {
-      if (adminResult.admin) {
-        worker = {
-          postgres: adminResult.admin.postgres,
-          deletionHmac: adminResult.admin.deletionHmac,
-        };
-      } else if (adminResult.problems.length === 0) {
+      // N1: pool PROPRIO do papel cifrai_scheduler, com ou sem admin (nunca reaproveita o do cifrai_backoffice).
+      {
         const w = loadWorkerConfig(env, {
           nodeEnv: parsed.data.NODE_ENV,
           postgres: {

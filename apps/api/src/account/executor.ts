@@ -2,13 +2,13 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { DeletionExecutionStore } from './types.js';
 
 export interface DeletionHmacKey {
-  /** Segredo rotacionavel (>= 32 bytes). Nunca entra no banco nem nos logs. */
+  /** Segredo rotacionavel (>= 32 bytes). Vai ao banco so como parametro ligado de `bo_execute_deletion`; nunca nos logs. */
   secret: Buffer;
   /** Versao da chave; vai para `deletion_ledger.hmac_key_version` (smallint). */
   version: number;
 }
 
-/** HMAC-SHA256 do uuid em minusculas: o que o ledger guarda no lugar do `user_id` (ADR-0007, decisao 4). */
+/** HMAC-SHA256 do uuid em minusculas: o que o ledger guarda no lugar do `user_id` (ADR-0007, decisao 4). So CLI/testes: a gravacao e no banco. */
 export function deletionHmac(userId: string, key: DeletionHmacKey): Buffer {
   return createHmac('sha256', key.secret).update(userId.toLowerCase()).digest();
 }
@@ -20,6 +20,8 @@ export interface DeletionRunSummary {
   denied: number;
   /** Falhas inesperadas (banco fora, etc.); a conta continua agendada e a proxima rodada tenta de novo. */
   failed: number;
+  /** Ids listados como vencidos nesta rodada (so uuid; usado pelo alerta de atraso, nunca vai para log). */
+  dueIds: string[];
 }
 
 export interface DeletionExecutorLogger {
@@ -29,9 +31,9 @@ export interface DeletionExecutorLogger {
 const MIN_KEY_BYTES = 32;
 
 /**
- * Executa as exclusoes vencidas (janela de 7 dias ou "excluir agora"). Roda no processo do back-office, que tem a
- * credencial `cifrai_backoffice` e o segredo do HMAC; a API publica nunca executa (ADR-0007, decisao 2).
- * Idempotente: rodar de novo nao faz nada, a conta ja nao existe. Chamada prevista (F1-26.6): agendador do admin e
+ * Executa as exclusoes vencidas (janela de 7 dias ou "excluir agora"). Roda no agendador, com a credencial minima
+ * `cifrai_scheduler` e o segredo do HMAC (V022); nenhuma rota HTTP executa (ADR-0007, decisao 2).
+ * Idempotente: rodar de novo nao faz nada, a conta ja nao existe. Chamada: agendador in-process e
  * CLI `reapply-deletions`/`run-deletions`; com "excluir agora" o apagamento acontece na proxima rodada.
  */
 export class AccountDeletionExecutor {
@@ -49,13 +51,20 @@ export class AccountDeletionExecutor {
 
   async runDue(limit = 50): Promise<DeletionRunSummary> {
     const ids = await this.store.listDue(limit);
-    const summary: DeletionRunSummary = { due: ids.length, executed: 0, denied: 0, failed: 0 };
+    const summary: DeletionRunSummary = {
+      due: ids.length,
+      executed: 0,
+      denied: 0,
+      failed: 0,
+      dueIds: ids,
+    };
     for (const id of ids) {
       try {
+        // O banco calcula o HMAC com a chave (N2): o chamador nao consegue gravar um HMAC que nao seja do user_id.
         const r = await this.store.execute(
           id,
-          deletionHmac(id, this.key),
           this.key.version,
+          this.key.secret,
           `deletion-${randomUUID()}`,
         );
         if (r.ok) summary.executed += 1;

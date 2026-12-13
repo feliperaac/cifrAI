@@ -1,6 +1,6 @@
 // F1-26.5 contra o PostgreSQL real: exclusao de conta pelo titular (agendar, cancelar, executar). Roda so com RUN_DB_TESTS=1 E
-// PG_MIG_PASSWORD e PG_BACKOFFICE_PASSWORD (so existem no Postgres efemero de `pnpm validate --db`). A API roda como
-// cifrai_app; a execucao usa o papel cifrai_backoffice (bo_execute_deletion) e o mig le as tabelas para conferir.
+// PG_MIG_PASSWORD e PG_SCHEDULER_PASSWORD (so existem no Postgres efemero de `pnpm validate --db`). A API roda como
+// cifrai_app; a execucao usa o papel cifrai_scheduler (bo_list_due_deletions/bo_execute_deletion) e o mig le as tabelas para conferir.
 // Usa so e-mails f1-26-5-*@example.invalid e user-agent f1-26-5-*; remove o que puder no fim (admin_audit_log e deletion_ledger
 // sao append-only e ficam: so em banco efemero).
 import { randomUUID } from 'node:crypto';
@@ -17,7 +17,7 @@ import { LOOSE_LIMITS, PASSWORD, collectingStream } from '../test-support/auth-h
 const enabled =
   process.env.RUN_DB_TESTS === '1' &&
   Boolean(process.env.PG_MIG_PASSWORD) &&
-  Boolean(process.env.PG_BACKOFFICE_PASSWORD);
+  Boolean(process.env.PG_SCHEDULER_PASSWORD);
 
 const EMAIL_PATTERN = 'f1-26-5-%@example.invalid';
 const UA_PATTERN = 'f1-26-5-%';
@@ -28,7 +28,7 @@ const KEY = { secret: Buffer.alloc(32, 9), version: 1 };
 
 describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', () => {
   let db: Database;
-  let boDb: Database;
+  let schDb: Database;
   let mig: pg.Client;
   let config: ReturnType<typeof loadConfig>;
   let executor: AccountDeletionExecutor;
@@ -43,13 +43,14 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
   beforeAll(async () => {
     config = loadConfig(process.env);
     db = createPostgresDatabase(config.postgres);
-    boDb = createPostgresDatabase({
+    schDb = createPostgresDatabase({
       ...config.postgres,
       connectionString: undefined,
-      user: 'cifrai_backoffice',
-      password: process.env.PG_BACKOFFICE_PASSWORD,
+      user: 'cifrai_scheduler', // N1: executor no papel minimo do agendador (V022)
+      password: process.env.PG_SCHEDULER_PASSWORD,
+      poolMax: 4,
     });
-    executor = new AccountDeletionExecutor(createPostgresDeletionExecutionStore(boDb), KEY);
+    executor = new AccountDeletionExecutor(createPostgresDeletionExecutionStore(schDb), KEY);
     mig = new pg.Client({
       host: config.postgres.host,
       port: config.postgres.port,
@@ -66,7 +67,7 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
   afterAll(async () => {
     await purge();
     await mig.end();
-    await Promise.all([db.close(), boDb.close()]);
+    await Promise.all([db.close(), schDb.close()]);
   });
 
   async function setup() {
@@ -276,8 +277,8 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
     await makeDue(u.id);
     // vencida: o titular nao cancela mais por aqui
     const late = await s.cancel(u.email);
-    expect(late.statusCode).toBe(409);
-    expect(late.json().error.code).toBe('DELETION_NOT_CANCELLABLE');
+    expect(late.statusCode).toBe(401); // N5: sem oraculo de credencial valida
+    expect(late.json().error.code).toBe('INVALID_CREDENTIALS');
 
     const authIds = (
       await mig.query<{ id: string }>(`SELECT id FROM user_auth_events WHERE user_id = $1`, [u.id])
@@ -303,10 +304,10 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
     // idempotencia: rodar de novo nao faz nada; chamar a funcao para quem ja nao existe e recusa auditada
     expect(await executor.runDue()).toMatchObject({ executed: 0, failed: 0 });
     expect(
-      await createPostgresDeletionExecutionStore(boDb).execute(
+      await createPostgresDeletionExecutionStore(schDb).execute(
         u.id,
-        deletionHmac(u.id, KEY),
         1,
+        KEY.secret,
         'f1-26-5-again',
       ),
     ).toEqual({ ok: false, code: 'USER_NOT_FOUND' });
@@ -326,8 +327,9 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
       (await s.call('POST', '/v1/auth/login', { email: u.email, password: PASSWORD })).statusCode,
     ).toBe(403);
     const cancelled = await s.cancel(u.email);
-    expect(cancelled.statusCode).toBe(409);
-    expect(cancelled.json().error.code).toBe('DELETION_NOT_CANCELLABLE');
+    // N5: credencial certa mas nao cancelavel = mesma 401 de credencial invalida
+    expect(cancelled.statusCode).toBe(401);
+    expect(cancelled.json().error.code).toBe('INVALID_CREDENTIALS');
 
     const authIds = (
       await mig.query<{ id: string }>(`SELECT id FROM user_auth_events WHERE user_id = $1`, [u.id])
@@ -347,19 +349,19 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
     const s = await setup();
     const u = await s.register();
     await s.del(u.bearer);
-    const denied = await createPostgresDeletionExecutionStore(boDb).execute(
+    const denied = await createPostgresDeletionExecutionStore(schDb).execute(
       u.id,
-      deletionHmac(u.id, KEY),
       1,
+      KEY.secret,
       'f1-26-5-notdue',
     );
     expect(denied).toEqual({ ok: false, code: 'NOT_DUE' });
     expect(await userRow(u.id)).not.toBeUndefined();
     await expect(
       db.withConnection((c) =>
-        c.query(`SELECT cifrai.bo_execute_deletion($1::uuid, $2::bytea, 1::smallint, 'x')`, [
+        c.query(`SELECT cifrai.bo_execute_deletion($1::uuid, 1::smallint, $2::bytea, 'x')`, [
           u.id,
-          deletionHmac(u.id, KEY),
+          KEY.secret,
         ]),
       ),
     ).rejects.toMatchObject({ code: '42501' });

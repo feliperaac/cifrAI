@@ -28,12 +28,12 @@ describe('AccountDeletionExecutor', () => {
   });
 
   it('executa cada vencida com o HMAC e a versao, conta recusas e falhas, e continua apos erro', async () => {
-    const calls: { id: string; hmac: Buffer; version: number; requestId: string }[] = [];
+    const calls: { id: string; key: Buffer; version: number; requestId: string }[] = [];
     const warns: Record<string, unknown>[] = [];
     const store: DeletionExecutionStore = {
       listDue: async () => [UID, 'b', 'c'],
-      execute: async (id, hmac, version, requestId) => {
-        calls.push({ id, hmac, version, requestId });
+      execute: async (id, version, key, requestId) => {
+        calls.push({ id, key, version, requestId });
         if (id === 'b') return { ok: false, code: 'NOT_DUE' };
         if (id === 'c')
           throw Object.assign(new Error('conexao com dados do usuario'), { code: '08006' });
@@ -41,8 +41,15 @@ describe('AccountDeletionExecutor', () => {
       },
     };
     const ex = new AccountDeletionExecutor(store, KEY, { warn: (o) => warns.push(o) });
-    expect(await ex.runDue()).toEqual({ due: 3, executed: 1, denied: 1, failed: 1 });
-    expect(calls[0]!.hmac.equals(deletionHmac(UID, KEY))).toBe(true);
+    expect(await ex.runDue()).toEqual({
+      due: 3,
+      executed: 1,
+      denied: 1,
+      failed: 1,
+      dueIds: [UID, 'b', 'c'],
+    });
+    // N2: o banco calcula o HMAC; o executor entrega a CHAVE (nao o HMAC) e a versao
+    expect(calls[0]!.key.equals(KEY.secret)).toBe(true);
     expect(calls[0]!.version).toBe(2);
     expect(calls[0]!.requestId).toMatch(/^deletion-/);
     expect(warns).toEqual([{ code: '08006' }]);

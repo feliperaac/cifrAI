@@ -1,7 +1,7 @@
 import { buildApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
 import { ContentLoadError, loadContentCatalog, DEFAULT_CONTENT_DIR } from './content/catalog.js';
-import { BACKOFFICE_DB_USER } from './admin/config.js';
+import { BACKOFFICE_DB_USER, SCHEDULER_DB_USER } from './admin/config.js';
 import { createPostgresAdminStore } from './repositories/admin-repository.js';
 import { AccountDeletionExecutor } from './account/executor.js';
 import { createPostgresDatabase } from './db/postgres.js';
@@ -41,10 +41,9 @@ async function main(): Promise<void> {
   const adminDb = config.admin
     ? createPostgresDatabase(config.admin.postgres, { applicationName: 'cifrai-admin' })
     : undefined;
-  // Pool do agendador (A1): independe do admin; com admin ligado reaproveita o pool do back-office (mesma credencial).
+  // Pool do agendador (A1/N1): sempre proprio, papel cifrai_scheduler (3 funcoes bo_*), nunca o do back-office.
   const schedulerDb = config.scheduler
-    ? (adminDb ??
-      createPostgresDatabase(config.scheduler.postgres, { applicationName: 'cifrai-scheduler' }))
+    ? createPostgresDatabase(config.scheduler.postgres, { applicationName: 'cifrai-scheduler' })
     : undefined;
   const app = await buildApp({
     config,
@@ -57,21 +56,22 @@ async function main(): Promise<void> {
   if (config.admin && adminDb) {
     app.log.info({ origin: config.admin.origin }, 'admin plugin enabled');
   }
-  const roleCheckDb = adminDb ?? schedulerDb;
-  if (roleCheckDb) {
-    // Defesa em profundidade: o pool do admin/agendador tem de ser o papel do back-office. Banco fora na partida: so avisa.
+  // Defesa em profundidade: cada pool tem de ser o papel esperado. Banco fora na partida: so avisa.
+  for (const [pool, expected] of [
+    [adminDb, BACKOFFICE_DB_USER],
+    [schedulerDb, SCHEDULER_DB_USER],
+  ] as const) {
+    if (!pool) continue;
     try {
-      const who = await createPostgresAdminStore(roleCheckDb).currentUser();
-      if (who !== BACKOFFICE_DB_USER) {
-        console.error(
-          JSON.stringify({ level: 'fatal', msg: 'admin pool is not the back-office role' }),
-        );
+      const who = await createPostgresAdminStore(pool).currentUser();
+      if (who !== expected) {
+        console.error(JSON.stringify({ level: 'fatal', msg: 'db pool is not the expected role' }));
         process.exit(1);
       }
     } catch (err) {
       app.log.warn(
         { code: (err as { code?: unknown }).code },
-        'admin role check skipped (db unavailable)',
+        'db role check skipped (unavailable)',
       );
     }
   }
@@ -94,6 +94,7 @@ async function main(): Promise<void> {
                 app.log,
               ),
               config.scheduler.deletionsIntervalMs,
+              { logger: app.log },
             ),
             purgeJob(createPostgresLogPurger(schedulerDb), config.scheduler.purgeIntervalMs),
           ],
@@ -114,7 +115,7 @@ async function main(): Promise<void> {
       await app.close();
       await db.close();
       await adminDb?.close();
-      if (schedulerDb && schedulerDb !== adminDb) await schedulerDb.close();
+      await schedulerDb?.close();
       process.exit(0);
     } catch (err) {
       app.log.error({ err }, 'error during shutdown');

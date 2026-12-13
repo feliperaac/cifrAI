@@ -57,25 +57,26 @@ export function createPostgresAccountStore(db: Database): AccountStore {
   };
 }
 
-/** Conexao do papel `cifrai_backoffice`: le so a view sanitizada e executa a funcao DEFINER. */
+/**
+ * Conexao do papel `cifrai_scheduler` (V022): so EXECUTE em `bo_list_due_deletions`/`bo_execute_deletion`/`bo_purge_expired_logs`,
+ * sem SELECT em tabela nem view. A chave do HMAC vai como parametro ligado (nunca logar parametros).
+ */
 export function createPostgresDeletionExecutionStore(db: Database): DeletionExecutionStore {
   return {
     listDue: (limit) =>
       db.withConnection(async (conn) => {
-        const r = await conn.query<{ id: string }>(
-          `SELECT v.id FROM cifrai.admin_v_users v
-            WHERE v.deletion_scheduled_for IS NOT NULL AND v.deletion_scheduled_for <= now()
-            ORDER BY v.deletion_scheduled_for LIMIT $1::integer`,
+        const r = await conn.query<{ ids: string[] | null }>(
+          `SELECT cifrai.bo_list_due_deletions($1::integer)::text[] AS ids`,
           [limit],
         );
-        return r.rows.map((x) => x.id);
+        return r.rows[0]?.ids ?? [];
       }),
 
-    execute: (userId, userHmac, keyVersion, requestId) =>
+    execute: (userId, keyVersion, hmacKey, requestId) =>
       db.withTransaction(async (conn) => {
         const r = await conn.query<{ r: { ok: boolean; code?: string } }>(
-          `SELECT cifrai.bo_execute_deletion($1::uuid, $2::bytea, $3::smallint, $4) AS r`,
-          [userId, userHmac, keyVersion, requestId],
+          `SELECT cifrai.bo_execute_deletion($1::uuid, $2::smallint, $3::bytea, $4) AS r`,
+          [userId, keyVersion, hmacKey, requestId],
         );
         const out = r.rows[0]?.r;
         return out?.ok

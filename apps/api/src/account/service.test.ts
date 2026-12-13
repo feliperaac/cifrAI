@@ -193,7 +193,7 @@ describe('AccountService', () => {
     ).resolves.toBeTruthy();
   });
 
-  it('cancelar: senha errada 401; sem exclusao 401 (sem oraculo, B5); fora da janela, imediata ou do suporte 409', async () => {
+  it('cancelar: toda recusa e 401 INVALID_CREDENTIALS identico (B5/N5); motivo interno distingue so o rastro', async () => {
     const s = setup();
     const issued = await register(s);
     await expect(s.account.cancelDeletion(cancel(), ORIGIN)).rejects.toMatchObject({
@@ -208,15 +208,17 @@ describe('AccountService', () => {
       s.account.cancelDeletion(cancel({ email: 'outra@example.invalid' }), ORIGIN),
     ).rejects.toMatchObject({ statusCode: 401, code: 'INVALID_CREDENTIALS' });
     expect(s.authEvents.filter((e) => e.type === 'login_failed').map((e) => e.reason)).toEqual([
-      'bad_password', // cancelar sem exclusao pendente (B5)
+      'deletion_not_pending', // credencial certa, sem exclusao pendente (nao e senha errada)
       'bad_password',
       'unknown_email',
     ]);
     s.advance(7 * DAY);
-    await expect(s.account.cancelDeletion(cancel(), ORIGIN)).rejects.toMatchObject({
-      statusCode: 409,
-      code: 'DELETION_NOT_CANCELLABLE',
-    });
+    const late = await s.account.cancelDeletion(cancel(), ORIGIN).catch((e: unknown) => e);
+    const wrong = await s.account
+      .cancelDeletion(cancel({ password: 'errada-123456' }), ORIGIN)
+      .catch((e: unknown) => e);
+    expect(late).toMatchObject({ statusCode: 401, code: 'INVALID_CREDENTIALS' });
+    expect((late as Error).message).toBe((wrong as Error).message);
   });
 
   it('imediata nao e cancelavel', async () => {
@@ -224,7 +226,8 @@ describe('AccountService', () => {
     const issued = await register(s);
     await s.account.requestDeletion(issued.user, del({ immediate: true }), ORIGIN);
     await expect(s.account.cancelDeletion(cancel(), ORIGIN)).rejects.toMatchObject({
-      code: 'DELETION_NOT_CANCELLABLE',
+      statusCode: 401,
+      code: 'INVALID_CREDENTIALS',
     });
   });
 

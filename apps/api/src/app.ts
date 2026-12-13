@@ -9,6 +9,8 @@ import type { AdminConfig } from './admin/config.js';
 import { ADMIN_PREFIX, adminPlugin } from './admin/plugin.js';
 import { AdminAuthService, type AdminLimits } from './admin/service.js';
 import type { AdminStore } from './admin/types.js';
+import { UsedTokenCache, withSingleUseReauth } from './auth/single-use-tokens.js';
+import { AttemptLimiter } from './auth/attempt-limiter.js';
 import { AccountService } from './account/service.js';
 import { createSafeActivityLog } from './activity/safe.js';
 import type { ActivityLog } from './activity/types.js';
@@ -173,9 +175,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     opts.activityLog ?? createPostgresActivityLog(db),
     app.log,
   );
-  const googleVerifier =
+  const rawGoogleVerifier =
     opts.googleVerifier ??
     (config.googleClientId ? createGoogleVerifier({ clientId: config.googleClientId }) : undefined);
+  // N6: token do login e token ja usado numa reautenticacao nao servem de novo (cache em memoria, replica unica).
+  const googleVerifier = rawGoogleVerifier
+    ? withSingleUseReauth(rawGoogleVerifier, new UsedTokenCache())
+    : undefined;
   const auth =
     opts.authService ??
     new AuthService({
@@ -203,8 +209,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       },
       ...(opts.now ? { now: opts.now } : {}),
     });
+    // N5: o cancelamento da exclusao gasta o MESMO orcamento de falhas por e-mail do login.
+    const loginFailuresPerEmail = new AttemptLimiter({
+      max: (opts.authLimits ?? DEFAULT_AUTH_LIMITS).loginFailuresPerEmail.max,
+      windowMs: (opts.authLimits ?? DEFAULT_AUTH_LIMITS).loginFailuresPerEmail.windowMs,
+    });
     authRoutes(v1, {
       auth,
+      failuresPerEmail: loginFailuresPerEmail,
       limits: opts.authLimits ?? DEFAULT_AUTH_LIMITS,
       googleClientId: googleVerifier ? config.googleClientId : undefined,
       progressEpoch: (userId) => progress.progressEpoch(userId),
@@ -223,6 +235,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     accountRoutes(v1, {
       account,
       limits: opts.accountLimits ?? DEFAULT_ACCOUNT_LIMITS,
+      failuresPerEmail: loginFailuresPerEmail,
       requestGuard: guard(DELETION_REQUEST_PER_USER),
     });
     progressRoutes(v1, {

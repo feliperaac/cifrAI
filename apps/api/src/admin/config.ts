@@ -3,6 +3,9 @@ import type { PostgresConfig } from '../config.js';
 /** Papel de banco do back-office (ADR-0007). Fixo no codigo: o plugin admin nunca usa o `cifrai_app` nem a DATABASE_URL. */
 export const BACKOFFICE_DB_USER = 'cifrai_backoffice';
 
+/** Papel do agendador de exclusao/purga (V022, N1): so EXECUTE em 3 funcoes `bo_*`; sem SELECT, sem sessao admin. */
+export const SCHEDULER_DB_USER = 'cifrai_scheduler';
+
 export interface AdminConfig {
   /** Origem exata do admin (ex.: `https://admin.exemplo.com`); unica aceita em `Origin` e em `Host`. */
   origin: string;
@@ -72,14 +75,14 @@ function parseDeletionHmac(
 }
 
 export interface WorkerConfig {
-  /** Pool do agendador: papel `cifrai_backoffice` (bo_execute_deletion/bo_purge_expired_logs); nunca o ops. */
+  /** Pool do agendador: papel `cifrai_scheduler` (PG_SCHEDULER_PASSWORD); nunca o `cifrai_backoffice` nem o ops. */
   postgres: PostgresConfig;
   deletionHmac: { secret: Buffer; version: number };
 }
 
 /**
- * Credenciais minimas do agendador de exclusao/purga (A1), independentes do plugin admin: so a senha do papel de banco e o
- * HMAC do ledger. Sem TOTP, sessao admin nem Cloudflare.
+ * Credenciais minimas do agendador de exclusao/purga (A1/N1), independentes do plugin admin: so a senha do papel
+ * `cifrai_scheduler` e o HMAC do ledger. Sem TOTP, sessao admin nem Cloudflare.
  */
 export function loadWorkerConfig(
   env: Env,
@@ -87,10 +90,10 @@ export function loadWorkerConfig(
 ): { worker: WorkerConfig | undefined; problems: string[] } {
   const problems: string[] = [];
   const hmac = parseDeletionHmac(env, problems);
-  const password = val(env, 'PG_BACKOFFICE_PASSWORD');
-  if (!password) problems.push('PG_BACKOFFICE_PASSWORD: obrigatoria para o agendador de exclusao');
+  const password = val(env, 'PG_SCHEDULER_PASSWORD');
+  if (!password) problems.push('PG_SCHEDULER_PASSWORD: obrigatoria para o agendador de exclusao');
   else if (ctx.nodeEnv === 'production' && isPlaceholder(password)) {
-    problems.push('PG_BACKOFFICE_PASSWORD: placeholder');
+    problems.push('PG_SCHEDULER_PASSWORD: placeholder');
   }
   if (problems.length > 0 || !hmac || !password) return { worker: undefined, problems };
   return {
@@ -100,9 +103,11 @@ export function loadWorkerConfig(
         host: ctx.postgres.host,
         port: ctx.postgres.port,
         database: ctx.postgres.database,
-        user: BACKOFFICE_DB_USER,
+        user: SCHEDULER_DB_USER,
         password,
-        poolMax: 2, // consulta + conexao reservada ao lock advisory
+        // B9: as duas tarefas (exclusoes e purga) podem rodar juntas; cada uma segura 1 conexao do lock advisory (transacao
+        // aberta) e usa outra para a consulta/execucao: ate 4 simultaneas.
+        poolMax: 4,
       },
       deletionHmac: hmac,
     },

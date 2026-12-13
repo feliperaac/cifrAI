@@ -14,9 +14,15 @@ export type AuthEventType =
   | 'deletion_requested'
   | 'deletion_cancelled';
 
-/** Motivos de `login_failed` (`ck_user_auth_events_reason`, V017): conta em exclusao agendada usa `pending_deletion`. */
+/** Motivos de `login_failed` (`ck_user_auth_events_reason`, V017): conta em exclusao agendada usa `pending_deletion`;
+ * `deletion_not_pending` (V023) e o cancelamento de exclusao com credencial certa sem exclusao cancelavel. */
 export type AuthEventReason =
-  'bad_password' | 'unknown_email' | 'rate_limited' | 'account_disabled' | 'pending_deletion';
+  | 'bad_password'
+  | 'unknown_email'
+  | 'rate_limited'
+  | 'account_disabled'
+  | 'pending_deletion'
+  | 'deletion_not_pending';
 
 /** Origem da requisicao ja saneada: IP valido ou null, UA sem controle e com no maximo 200 caracteres. */
 export interface RequestOrigin {

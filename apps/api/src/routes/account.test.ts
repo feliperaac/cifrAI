@@ -6,6 +6,7 @@ import { buildApp } from '../app.js';
 import { createArgon2Hasher } from '../auth/password.js';
 import { AuthService } from '../auth/service.js';
 import type { Database } from '../db/postgres.js';
+import type { AuthLimits } from './auth.js';
 import { LOOSE_LIMITS, PASSWORD, collectingStream } from '../test-support/auth-http-suite.js';
 import { createMemoryActivityLog } from '../test-support/memory-activity-log.js';
 import { createMemoryAuthStore } from '../test-support/memory-auth-store.js';
@@ -29,7 +30,10 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((a) => a.close()));
 });
 
-async function setup(accountLimits: AccountLimits = DEFAULT_ACCOUNT_LIMITS) {
+async function setup(
+  accountLimits: AccountLimits = DEFAULT_ACCOUNT_LIMITS,
+  authLimits: AuthLimits = LOOSE_LIMITS,
+) {
   const log = collectingStream();
   const mem = createMemoryAuthStore();
   const activity = createMemoryActivityLog();
@@ -57,7 +61,7 @@ async function setup(accountLimits: AccountLimits = DEFAULT_ACCOUNT_LIMITS) {
       hasher,
       activity: activity.log,
     }),
-    authLimits: LOOSE_LIMITS,
+    authLimits,
     accountLimits,
     logStream: log.stream,
   });
@@ -190,7 +194,7 @@ describe('DELETE /v1/account/deletion', () => {
     );
   });
 
-  it('senha errada 401 igual para e-mail inexistente; sem exclusao 409; imediata 409', async () => {
+  it('senha errada 401 igual para e-mail inexistente, sem exclusao e imediata: mesma resposta (N5)', async () => {
     const s = await setup();
     const u = await s.register(EMAIL);
     const wrong = await s.call('DELETE', '/v1/account/deletion', {
@@ -215,21 +219,28 @@ describe('DELETE /v1/account/deletion', () => {
       email: EMAIL,
       password: PASSWORD,
     });
-    expect(imm.statusCode).toBe(409);
-    expect(imm.json().error.code).toBe('DELETION_NOT_CANCELLABLE');
+    // N5: credencial certa mas nao cancelavel = exatamente a resposta de credencial invalida
+    expect(imm.statusCode).toBe(401);
+    expect(imm.json()).toEqual(wrong.json());
+    expect(none.json()).toEqual(wrong.json());
   });
 
-  it('corpo invalido 400; falhas por e-mail limitam (429)', async () => {
-    const s = await setup({
-      ...DEFAULT_ACCOUNT_LIMITS,
-      cancelFailuresPerEmail: { max: 2, windowMs: 60_000 },
+  it('corpo invalido 400; falhas por e-mail limitam (429) com o orcamento do LOGIN, compartilhado', async () => {
+    const s = await setup(DEFAULT_ACCOUNT_LIMITS, {
+      ...LOOSE_LIMITS,
+      loginFailuresPerEmail: { max: 2, windowMs: 60_000 },
     });
     await s.register(EMAIL);
     expect((await s.call('DELETE', '/v1/account/deletion', { password: 'x' })).statusCode).toBe(
       400,
     );
+    // uma falha no LOGIN ja gasta o mesmo orcamento do cancelamento
+    expect(
+      (await s.call('POST', '/v1/auth/login', { email: EMAIL, password: 'errada-123456' }))
+        .statusCode,
+    ).toBe(401);
     const codes: number[] = [];
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 2; i += 1) {
       codes.push(
         (
           await s.call('DELETE', '/v1/account/deletion', {
@@ -239,6 +250,6 @@ describe('DELETE /v1/account/deletion', () => {
         ).statusCode,
       );
     }
-    expect(codes).toEqual([401, 401, 429]);
+    expect(codes).toEqual([401, 429]);
   });
 });

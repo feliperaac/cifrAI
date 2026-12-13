@@ -28,7 +28,8 @@ const enabled =
   process.env.RUN_DB_TESTS === '1' &&
   Boolean(process.env.PG_MIG_PASSWORD) &&
   Boolean(process.env.PG_BACKOFFICE_PASSWORD) &&
-  Boolean(process.env.PG_BACKOFFICE_OPS_PASSWORD);
+  Boolean(process.env.PG_BACKOFFICE_OPS_PASSWORD) &&
+  Boolean(process.env.PG_SCHEDULER_PASSWORD);
 
 const USER_PATTERN = 'f1-26-6f-u-%@example.invalid';
 const ADMIN_PATTERN = 'f1-26-6f-adm-%@example.invalid';
@@ -58,6 +59,7 @@ function base32Decode(s: string): Buffer {
 
 describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)', () => {
   let boDb: Database;
+  let schDb: Database;
   let opsDb: Database;
   let appDb: Database;
   let mig: pg.Client;
@@ -103,6 +105,13 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
       password: process.env.PG_BACKOFFICE_PASSWORD,
     };
     boDb = createPostgresDatabase({ ...bo, poolMax: 4 });
+    // N1: o agendador roda no papel proprio (V022), com 4 conexoes (B9)
+    schDb = createPostgresDatabase({
+      ...bo,
+      user: 'cifrai_scheduler',
+      password: process.env.PG_SCHEDULER_PASSWORD,
+      poolMax: 4,
+    });
     opsDb = createPostgresDatabase({
       ...bo,
       user: 'cifrai_backoffice_ops',
@@ -124,13 +133,14 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
     await purge();
     await mig.end();
     await boDb.close();
+    await schDb.close();
     await opsDb.close();
     await appDb.close();
   });
 
   describe('agendador', () => {
     it('lock advisory: segunda execucao concorrente pula, depois de liberar roda de novo', async () => {
-      const lock = createPostgresJobLock(boDb);
+      const lock = createPostgresJobLock(schDb);
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
       let inside!: () => void;
@@ -164,8 +174,11 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
                 deletion_scheduled_for = now() + interval '5 days', deletion_source = 'admin' WHERE id = $1::uuid`,
         [later],
       );
-      const executor = new AccountDeletionExecutor(createPostgresDeletionExecutionStore(boDb), KEY);
-      const s = new Scheduler([], createPostgresJobLock(boDb), silent);
+      const executor = new AccountDeletionExecutor(
+        createPostgresDeletionExecutionStore(schDb),
+        KEY,
+      );
+      const s = new Scheduler([], createPostgresJobLock(schDb), silent);
       await s.runOnce(deletionsJob(executor, 60_000));
       expect(await n(`SELECT count(*) AS n FROM users WHERE id = $1::uuid`, [due])).toBe(0);
       expect(await n(`SELECT count(*) AS n FROM users WHERE id = $1::uuid`, [later])).toBe(1);
@@ -181,7 +194,7 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
       const before = await n(
         `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'system.purge_expired_logs'`,
       );
-      const counts = await createPostgresLogPurger(boDb).purgeExpiredLogs(
+      const counts = await createPostgresLogPurger(schDb).purgeExpiredLogs(
         `f1-26-6f-${randomUUID()}`,
       );
       expect(Object.keys(counts).sort()).toEqual([
@@ -197,8 +210,8 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
           `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'system.purge_expired_logs'`,
         ),
       ).toBe(before + 1);
-      await new Scheduler([], createPostgresJobLock(boDb), silent).runOnce(
-        purgeJob(createPostgresLogPurger(boDb), 1000),
+      await new Scheduler([], createPostgresJobLock(schDb), silent).runOnce(
+        purgeJob(createPostgresLogPurger(schDb), 1000),
       );
     });
   });
@@ -391,7 +404,10 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
                 deletion_scheduled_for = now() - interval '1 day', deletion_source = 'admin' WHERE id = $1::uuid`,
         [ghost],
       );
-      const executor = new AccountDeletionExecutor(createPostgresDeletionExecutionStore(boDb), KEY);
+      const executor = new AccountDeletionExecutor(
+        createPostgresDeletionExecutionStore(schDb),
+        KEY,
+      );
       expect((await executor.runDue()).executed).toBeGreaterThanOrEqual(1);
       expect(await n(`SELECT count(*) AS n FROM users WHERE id = $1::uuid`, [ghost])).toBe(0);
       // "restore": a conta volta com o mesmo id, ativa, e com dados.
@@ -442,6 +458,35 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
     });
   });
 
+  describe('privilegios do scheduler (N1)', () => {
+    it('lista os vencidos por funcao, sem ler tabela/view, e recusa fora do limite', async () => {
+      const store = createPostgresDeletionExecutionStore(schDb);
+      expect(Array.isArray(await store.listDue(5))).toBe(true);
+      await expect(store.listDue(0)).rejects.toMatchObject({ code: 'CA301' });
+      await expect(store.listDue(501)).rejects.toMatchObject({ code: 'CA301' });
+      for (const sql of [
+        `SELECT id FROM cifrai.users LIMIT 1`,
+        `SELECT id FROM cifrai.admin_v_users LIMIT 1`,
+        `SELECT user_hmac FROM cifrai.deletion_ledger`,
+        `SELECT cifrai.bo_login_lookup('x@example.invalid')`,
+        `SELECT cifrai.bo_reapply_deletion(gen_random_uuid(), repeat('a', 32)::bytea, 1::smallint, 'x')`,
+      ]) {
+        await expect(schDb.withConnection((c) => c.query(sql))).rejects.toMatchObject({
+          code: '42501',
+        });
+      }
+    });
+    it('chave curta ou versao invalida = CA301 (o banco calcula o HMAC)', async () => {
+      const store = createPostgresDeletionExecutionStore(schDb);
+      await expect(
+        store.execute(randomUUID(), 1, Buffer.alloc(8), 'f1-26-9-short'),
+      ).rejects.toMatchObject({ code: 'CA301' });
+      await expect(
+        store.execute(randomUUID(), 0, Buffer.alloc(32, 1), 'f1-26-9-ver'),
+      ).rejects.toMatchObject({ code: 'CA301' });
+    });
+  });
+
   describe('privilegios', () => {
     it('cifrai_app nao executa as funcoes novas; cifrai_backoffice nao le o ledger nem a auditoria', async () => {
       for (const sql of [
@@ -461,6 +506,10 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
         `SELECT * FROM cifrai.bo_deletion_ledger_match(1::smallint, '{}'::bytea[])`,
         `SELECT cifrai.bo_reapply_deletion(gen_random_uuid(), repeat('a', 32)::bytea, 1::smallint, 'x')`,
         `SELECT cifrai.bo_audit_verify('x')`,
+        // N1/N2: o back-office tambem nao executa nem lista as exclusoes nem purga logs (so o scheduler)
+        `SELECT cifrai.bo_execute_deletion(gen_random_uuid(), 1::smallint, repeat('a', 32)::bytea, 'x')`,
+        `SELECT cifrai.bo_list_due_deletions(10)`,
+        `SELECT cifrai.bo_purge_expired_logs('x')`,
       ]) {
         // A2: o papel do HTTP/agendador nao executa as 6 funcoes so-CLI
         await expect(boDb.withConnection((c) => c.query(sql))).rejects.toMatchObject({

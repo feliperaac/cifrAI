@@ -18,14 +18,11 @@ export interface AccountLimits {
   requestPerIp: { max: number; windowMs: number };
   /** `DELETE /v1/account/deletion`, por IP. */
   cancelPerIp: { max: number; windowMs: number };
-  /** Falhas de prova por e-mail no cancelamento (so tentativas erradas contam). */
-  cancelFailuresPerEmail: { max: number; windowMs: number };
 }
 
 export const DEFAULT_ACCOUNT_LIMITS: AccountLimits = {
   requestPerIp: { max: 10, windowMs: 60 * 60 * 1000 },
   cancelPerIp: { max: 20, windowMs: 15 * 60 * 1000 },
-  cancelFailuresPerEmail: { max: 8, windowMs: 15 * 60 * 1000 },
 };
 
 /** Limite por usuario do pedido de exclusao (ADR-0007: 5/hora); usado pelo app.ts ao criar a guarda. */
@@ -36,6 +33,8 @@ export interface AccountRoutesOptions {
   limits: AccountLimits;
   /** Guarda de sessao com o limite por usuario, para `preParsing` do POST. */
   requestGuard: UserHook;
+  /** Limitador de falhas por e-mail COMPARTILHADO com o login (N5): mesmo orcamento, sem somar tentativas. */
+  failuresPerEmail: AttemptLimiter;
 }
 
 const emailKey = (email: string) => createHash('sha256').update(email).digest('hex');
@@ -46,7 +45,7 @@ const rateLimitConfig = (l: { max: number; windowMs: number }) => ({
 /** Registrar DENTRO do escopo `/v1` do app.ts (credencial + checagem de origem). */
 export function accountRoutes(app: FastifyInstance, opts: AccountRoutesOptions): void {
   const { account, limits } = opts;
-  const failuresPerEmail = new AttemptLimiter(limits.cancelFailuresPerEmail);
+  const { failuresPerEmail } = opts;
 
   app.post(
     '/v1/account/deletion',

@@ -24,15 +24,15 @@ export interface AccountStore {
   cancelDeletion(userId: string, now: Date): Promise<CancelDeletionResult>;
 }
 
-/** Lado do back-office (papel `cifrai_backoffice`): execucao das exclusoes vencidas (V016). */
+/** Lado do agendador (papel `cifrai_scheduler`, V022): lista e execucao das exclusoes vencidas. */
 export interface DeletionExecutionStore {
-  /** Ids com `deletion_scheduled_for <= now()` (mais antigos primeiro). */
+  /** `bo_list_due_deletions`: ids com `deletion_scheduled_for <= now()` (mais antigos primeiro; limite 1..500). */
   listDue(limit: number): Promise<string[]>;
-  /** `bo_execute_deletion`: ledger + anonimizacao + DELETE em cascata, numa transacao. */
+  /** `bo_execute_deletion`: o BANCO calcula o HMAC (recebe a chave, N2); ledger + anonimizacao + DELETE, numa transacao. */
   execute(
     userId: string,
-    userHmac: Buffer,
     keyVersion: number,
+    hmacKey: Buffer,
     requestId: string,
   ): Promise<{ ok: true } | { ok: false; code: string }>;
 }

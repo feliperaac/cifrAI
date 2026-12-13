@@ -48,6 +48,8 @@ export interface AuthRoutesOptions {
   googleClientId?: string | undefined;
   /** Epoca do progresso do usuario (ADR-0007) para `GET /v1/auth/me`; ausente = 0. */
   progressEpoch?: ((userId: string) => Promise<number>) | undefined;
+  /** Limitador de falhas por e-mail; o app o compartilha com o cancelamento da exclusao (N5). */
+  failuresPerEmail?: AttemptLimiter;
 }
 
 export function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
@@ -126,10 +128,12 @@ export function authRoutes(app: FastifyInstance, opts: AuthRoutesOptions): void 
   const rateLimitConfig = (l: { max: number; windowMs: number }) => ({
     rateLimit: { max: l.max, timeWindow: l.windowMs },
   });
-  const failuresPerEmail = new AttemptLimiter({
-    max: limits.loginFailuresPerEmail.max,
-    windowMs: limits.loginFailuresPerEmail.windowMs,
-  });
+  const failuresPerEmail =
+    opts.failuresPerEmail ??
+    new AttemptLimiter({
+      max: limits.loginFailuresPerEmail.max,
+      windowMs: limits.loginFailuresPerEmail.windowMs,
+    });
 
   app.addHook('onRequest', async (_req, reply) => {
     void reply.header('cache-control', 'no-store');

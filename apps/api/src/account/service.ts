@@ -102,20 +102,29 @@ export class AccountService {
     };
   }
 
-  /** Sem sessao: a conta em exclusao nao tem nenhuma (foram revogadas). A prova e a mesma do pedido. */
+  /**
+   * Sem sessao: a conta em exclusao nao tem nenhuma (foram revogadas). A prova e a mesma do pedido.
+   * N5/B5: toda recusa (prova errada, sem exclusao, fora da janela, imediata ou do suporte) e a MESMA 401 `INVALID_CREDENTIALS`,
+   * mesma mensagem e formato: nao ha como saber, por fora, se a credencial estava certa. A diferenca so fica no rastro
+   * interno (`login_failed` com motivo proprio quando a credencial estava certa).
+   */
   async cancelDeletion(
     input: DeletionCancelRequest,
     origin: RequestOrigin = UNKNOWN_ORIGIN,
     clientKind: ClientKind | null = null,
   ): Promise<void> {
     let record: UserRecord | null;
+    let proven: boolean;
     if (input.credential !== undefined) {
+      // Um unico verify (o token e de uso unico, N6): o `sub` identifica a conta e ja e a prova.
       const identity = await this.requireGoogle().verify(input.credential, REAUTH_FRESH);
       record = await this.deps.auth.findUserByGoogleSub(identity.sub);
+      proven = Boolean(record?.googleSub) && record?.googleSub === identity.sub;
     } else {
       record = input.email ? await this.deps.auth.findUserByEmail(input.email) : null;
+      proven = await this.proves(record, input); // verifyDummy sem conta: mesmo custo de CPU
     }
-    if (!record || !(await this.proves(record, input))) {
+    if (!record || !proven) {
       await this.activity.recordAuthEvent({
         type: 'login_failed',
         userId: record?.id ?? null,
@@ -126,23 +135,15 @@ export class AccountService {
       throw invalidCredentials();
     }
     const result = await this.deps.store.cancelDeletion(record.id, this.now());
-    if (result === 'not_pending') {
-      // B5: sem oraculo de "credencial valida": mesma resposta e mesmo rastro de uma prova errada (conta o limite).
+    if (result !== 'cancelled') {
       await this.activity.recordAuthEvent({
         type: 'login_failed',
         userId: record.id,
-        reason: 'bad_password',
+        reason: 'deletion_not_pending',
         clientKind,
         ...origin,
       });
       throw invalidCredentials();
-    }
-    if (result === 'not_cancellable') {
-      throw new AppError(
-        409,
-        'DELETION_NOT_CANCELLABLE',
-        'A exclusao nao pode mais ser cancelada por aqui.',
-      );
     }
     await this.activity.recordAuthEvent({
       type: 'deletion_cancelled',

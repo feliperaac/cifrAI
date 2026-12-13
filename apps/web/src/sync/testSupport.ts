@@ -120,6 +120,8 @@ export function fakeApi(
     logout: () => Promise.resolve(),
     me: () => Promise.reject(new Error('fakeApi: me não configurado')),
     requestDeletion: () => Promise.reject(new Error('fakeApi: requestDeletion não configurado')),
+    exportAccount: () => Promise.reject(new Error('fakeApi: exportAccount não configurado')),
+    updateProfile: () => Promise.reject(new Error('fakeApi: updateProfile não configurado')),
     cancelDeletion: () => Promise.reject(new Error('fakeApi: cancelDeletion não configurado')),
   };
   return api;

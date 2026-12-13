@@ -222,17 +222,25 @@ test('foco visível (outline ou sombra) em controles do login do admin e do app'
   await mockAdmin(page, 'owner');
   for (const url of ['/admin/', '/entrar']) {
     await page.goto(url);
+    // a página precisa estar montada (sem isso o Tab cai no body) antes de navegar por teclado
+    await page.locator('input').first().waitFor({ state: 'visible' });
     // 1º Tab = skip-link; 3 Tabs cobrem campos e botões
     for (let i = 0; i < 3; i++) {
       await page.keyboard.press('Tab');
-      const indicator = await page.evaluate(() => {
-        const el = document.activeElement;
-        if (el === null || el === document.body) return 'none';
-        const s = getComputedStyle(el);
-        const outline = s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0;
-        return outline || s.boxShadow !== 'none' ? 'ok' : 'none';
-      });
-      expect(indicator, `${url} Tab ${i + 1}`).toBe('ok');
+      // o outline pode estar em transição logo após o foco: reavalia até estabilizar
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const el = document.activeElement;
+              if (el === null || el === document.body) return 'none';
+              const s = getComputedStyle(el);
+              const outline = s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0;
+              return outline || s.boxShadow !== 'none' ? 'ok' : 'none';
+            }),
+          { message: `${url} Tab ${i + 1}`, timeout: 3000 },
+        )
+        .toBe('ok');
     }
   }
 });

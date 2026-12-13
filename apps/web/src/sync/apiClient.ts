@@ -7,8 +7,13 @@ import {
   ProvidersResponseSchema,
   ReviewDueResponseSchema,
   SyncResponseSchema,
+  ACCOUNT_EXPORT_FORMAT,
+  ProfileUpdateResponseSchema,
   DeletionCancelledResponseSchema,
   DeletionScheduledResponseSchema,
+  type AccountExport,
+  type ProfileUpdateRequest,
+  type ProfileUpdateResponse,
   type AuthSessionResponse,
   type CurriculumResponse,
   type DeletionCancelRequest,
@@ -89,6 +94,10 @@ export interface ApiClient {
   curriculum(etag?: string): Promise<{ data: CurriculumResponse; etag: string | null } | null>;
   /** Exclusão de conta (ADR-0007): exige sessão e reautenticação. 200 com `scheduledFor`. */
   requestDeletion(input: DeletionRequest): Promise<DeletionScheduledResponse>;
+  /** LGPD art. 18, V: exportação dos dados do titular (limite 5/h). Nunca é guardada em cache. */
+  exportAccount(): Promise<AccountExport>;
+  /** LGPD art. 18, III: corrige nome, fuso, idioma e mão do titular. */
+  updateProfile(input: ProfileUpdateRequest): Promise<ProfileUpdateResponse>;
   /** Cancela a exclusão agendada; sem sessão (a conta em exclusão não tem), reautentica no corpo. */
   cancelDeletion(input: DeletionCancelRequest): Promise<DeletionCancelledResponse>;
 }
@@ -156,7 +165,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   async function call<T>(
     path: string,
     init: {
-      method: 'GET' | 'POST' | 'DELETE';
+      method: 'GET' | 'POST' | 'DELETE' | 'PATCH';
       body?: unknown;
       headers?: Record<string, string>;
     },
@@ -227,12 +236,21 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   const authCall = async <T>(
     path: string,
-    init: { method: 'GET' | 'POST' | 'DELETE'; body?: unknown },
+    init: { method: 'GET' | 'POST' | 'DELETE' | 'PATCH'; body?: unknown },
     schema: Parser<T>,
   ): Promise<T> => {
     const result = await call(path, init, schema, false, 'include');
     if (result === null) throw new ApiError(0, 'BAD_RESPONSE', 'Resposta vazia.');
     return result.data;
+  };
+  // O export é entregue ao titular como o servidor mandou (sem descartar campos novos): só confere o formato.
+  const exportParser: Parser<AccountExport> = {
+    safeParse: (value) =>
+      typeof value === 'object' &&
+      value !== null &&
+      (value as { format?: unknown }).format === ACCOUNT_EXPORT_FORMAT
+        ? { success: true, data: value as AccountExport }
+        : { success: false },
   };
   const noBody: Parser<undefined> = { safeParse: () => ({ success: true, data: undefined }) };
 
@@ -259,6 +277,13 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         '/v1/account/deletion',
         { method: 'POST', body: input },
         DeletionScheduledResponseSchema,
+      ),
+    exportAccount: () => authCall('/v1/account/export', { method: 'GET' }, exportParser),
+    updateProfile: (input) =>
+      authCall(
+        '/v1/account/profile',
+        { method: 'PATCH', body: input },
+        ProfileUpdateResponseSchema,
       ),
     cancelDeletion: (input) =>
       authCall(

@@ -13,6 +13,13 @@
 		trusted_proxies static {$TRUSTED_EDGE_PROXIES:192.168.20.203/32}
 		# So Cf-Connecting-Ip: o primeiro valor do X-Forwarded-For e forjavel pelo cliente.
 		client_ip_headers Cf-Connecting-Ip
+		# Hardening (security-hardening, VL-0098): cabecalho lento (slowloris) e cabecalho gigante. A API tem
+		# requestTimeout 0 (padrao do Fastify), entao o corte fica aqui. Sem read_body: nao interferir no WebSocket do HMR.
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+		max_header_size 32KB
 	}
 }
 
@@ -28,6 +35,10 @@
 	}
 
 	handle_path /api/* {
+		# A API aceita 100 KB (bodyLimit); o Caddy corta antes em 1 MB para nao repassar corpo gigante (413).
+		request_body {
+			max_size 1MB
+		}
 		# Sobrescreve o XFF com o IP do cliente ja resolvido (so confia em Cf-Connecting-Ip vindo de TRUSTED_EDGE_PROXIES).
 		# Sem isto o Caddy anexaria o IP do peer (a VM do tunel) e a API veria todos como um IP so no rate limit.
 		reverse_proxy api:3000 {
@@ -44,6 +55,9 @@
 		?X-Content-Type-Options nosniff
 		?Referrer-Policy strict-origin-when-cross-origin
 		Permissions-Policy "microphone=(self)"
+		# allow-popups: o login do Google (GIS) usa popup que precisa de window.opener.
+		?Cross-Origin-Opener-Policy same-origin-allow-popups
+		-Via
 	}
 }
 

@@ -14,3 +14,10 @@ coverage
 docs
 .DS_Store
 backups/
+# Defesa em profundidade (VL-0098): segredos locais nunca entram no contexto de build.
+.mcp.json
+secrets/
+*.pem
+*.key
+*.age
+*.dump

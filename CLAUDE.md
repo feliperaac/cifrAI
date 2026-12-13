@@ -117,6 +117,7 @@ Uma tarefa só está concluída quando **todos** forem verdadeiros e registrados
 | `audio-dsp` | Afinador, metrônomo, detecção de pitch, tons de referência |
 | `qa-validator` | Plano e execução de validação, testes, evidências no log |
 | `security-reviewer` | Revisão de auth, OWASP, segredos, LGPD, supply chain |
+| `security-hardening` | Implementar bloqueios de ataque/acesso, anti-vazamento e sniffing, hardening, conformidade LGPD (o reviewer só audita) |
 
 Regra de orquestração: o agente principal **planeja e integra**; subagentes executam dentro do seu escopo e devolvem relatório objetivo (o que mudou, como validar, riscos).
 

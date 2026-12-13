@@ -7,7 +7,10 @@ export function deletionErrorKey(err: unknown, cancel: boolean): MessageKey {
   if (!(err instanceof ApiError)) return 'deletion.error.generic';
   switch (err.code) {
     case 'INVALID_CREDENTIALS':
-      return 'deletion.error.credentials';
+      // Cancelar sem exclusão pendente também volta 401 INVALID_CREDENTIALS (anti-enumeração).
+      return cancel ? 'deletion.cancel.error.credentials' : 'deletion.error.credentials';
+    case 'REAUTH_REQUIRED':
+      return 'deletion.error.reauth';
     case 'RATE_LIMITED':
       return 'deletion.error.rate';
     case 'GOOGLE_TOKEN_INVALID':

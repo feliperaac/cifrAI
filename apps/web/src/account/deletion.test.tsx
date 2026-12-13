@@ -1,3 +1,4 @@
+import { deletionErrorKey } from './deletionErrors';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -85,6 +86,16 @@ describe('DeleteAccountCard', () => {
     expect(alert).toHaveTextContent(t('deletion.error.credentials'));
     expect(alert).not.toHaveTextContent('servidor');
     expect(rt.session.getState().mode).toBe('account');
+  });
+});
+
+describe('deletionErrorKey', () => {
+  it.each([
+    ['REAUTH_REQUIRED', false, 'deletion.error.reauth'],
+    ['INVALID_CREDENTIALS', false, 'deletion.error.credentials'],
+    ['INVALID_CREDENTIALS', true, 'deletion.cancel.error.credentials'],
+  ] as const)('%s (cancelar=%s) -> %s', (code, cancel, key) => {
+    expect(deletionErrorKey(new ApiError(401, code, 'x'), cancel)).toBe(key);
   });
 });
 

@@ -411,6 +411,7 @@ export const messages = {
   'deletion.error.rate': 'Muitas tentativas. Espere um pouco e tente de novo.',
   'deletion.error.offline': 'Sem conexão. Conecte-se e tente de novo.',
   'deletion.error.generic': 'Não foi possível excluir agora. Tente de novo em instantes.',
+  'deletion.error.reauth': 'Por segurança, entre com o Google de novo agora e confirme em seguida.',
   'deletion.error.googleToken': 'Não foi possível confirmar com o Google. Tente de novo.',
   'deletion.scheduled.title': 'Exclusão agendada',
   'deletion.scheduled.body':
@@ -424,6 +425,8 @@ export const messages = {
   'deletion.scheduled.email': 'E-mail da conta',
   'deletion.cancel.error.notCancellable':
     'Esta exclusão não pode mais ser cancelada por aqui. Fale com o suporte.',
+  'deletion.cancel.error.credentials':
+    'Não há exclusão pendente ou a confirmação não confere. Confira os dados e tente de novo.',
   'deletion.cancel.error.notPending': 'Esta conta não tem exclusão agendada.',
   'progressReset.notice':
     'Seu progresso foi reiniciado ou restaurado pelo suporte. Atualizamos os dados deste aparelho.',

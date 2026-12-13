@@ -26,3 +26,6 @@ Script próprio (regras de chave AWS/Google/GitHub/Slack/Stripe/OpenAI/Anthropic
 
 ## Teste
 `infra/scripts/test-caddy-hardening.sh` sobe Caddy efêmero (rede interna própria, upstreams falsos) e prova: HSTS, nosniff, Referrer, Permissions, COOP, sem Via, `/admin-api` 404 no host do app, 413 > 1 MB, 431 > 32 KB, slowloris cortado em ~10 s, TLS 1.1 recusado. `CADDYFILE=<arquivo>` roda contra outra versão (controle negativo).
+
+## Atualizacao (VL-0100): H1/H2/H9
+Modo prod real desenhado e provado em projeto isolado; cutover pronto e ensaiado, **ainda nao aplicado** ao stack real (`docs/runbooks/cutover-prod-8088.md`). H9: imagens base fixadas por digest (falta automatizar a atualizacao: Renovate/Dependabot). H2 some com o cutover (5173 deixa de ser publicada).

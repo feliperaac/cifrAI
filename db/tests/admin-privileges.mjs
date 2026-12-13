@@ -153,6 +153,47 @@ await app.query(
   "INSERT INTO sync_batches (device_id, accepted, duplicate, rejected, reject_codes) VALUES (gen_random_uuid(), 1, 0, 0, '{}')",
 );
 check('app INSERT sync_batches', true);
+// V017: colunas de duracao/epoca e motivo pending_deletion
+await app.query(
+  "INSERT INTO sync_batches (device_id, accepted, duplicate, rejected, reject_codes, duration_ms, progress_epoch) VALUES (gen_random_uuid(), 1, 0, 0, '{}', 12, 0)",
+);
+check('V017 app INSERT sync_batches com duration_ms/progress_epoch', true);
+await expectErr(
+  app,
+  'V017 CHECK duration_ms negativo',
+  "INSERT INTO sync_batches (device_id, accepted, duplicate, rejected, reject_codes, duration_ms) VALUES (gen_random_uuid(), 0, 0, 0, '{}', -1)",
+  [],
+  '23514',
+);
+await expectErr(
+  app,
+  'V017 CHECK progress_epoch negativo',
+  "INSERT INTO sync_batches (device_id, accepted, duplicate, rejected, reject_codes, progress_epoch) VALUES (gen_random_uuid(), 0, 0, 0, '{}', -1)",
+  [],
+  '23514',
+);
+await app.query(
+  "INSERT INTO user_auth_events (event_type, reason) VALUES ('login_failed', 'pending_deletion')",
+);
+check('V017 reason pending_deletion aceito', true);
+await expectErr(
+  app,
+  'V017 reason invalido recusado',
+  "INSERT INTO user_auth_events (event_type, reason) VALUES ('login_failed', 'outro')",
+  [],
+  '23514',
+);
+for (const [col] of [['duration_ms'], ['progress_epoch']]) {
+  const sel = (
+    await app.query('SELECT has_column_privilege($1, $2, $3, $4) AS p', [
+      'cifrai_app',
+      'cifrai.sync_batches',
+      col,
+      'SELECT',
+    ])
+  ).rows[0].p;
+  check(`V017 app sem SELECT em sync_batches.${col}`, !sel);
+}
 await expectErr(
   app,
   'CHECK tipo de evento de auth',
@@ -187,6 +228,8 @@ for (const v of VIEWS) {
   await bo.query(`SELECT count(*) FROM cifrai.${v}`);
   check(`backoffice le a view ${v}`, true);
 }
+await bo.query('SELECT duration_ms, progress_epoch FROM cifrai.admin_v_sync_batches LIMIT 1');
+check('V017 backoffice le duration_ms/progress_epoch pela view', true);
 for (const t of [
   'users',
   'sessions',

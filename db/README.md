@@ -51,6 +51,7 @@ Todas as de progresso tem FK `user_id -> users(id) ON DELETE CASCADE`.
 - V013: `progress_resets`, `progress_events_archive` (marca `orphaned_by_reset`), `deletion_ledger` (HMAC-SHA256 do `user_id`, nunca o UUID).
 - V014: `admin_accounts`, `admin_sessions`, `admin_audit_log` (append-only: gatilhos barram UPDATE/DELETE/TRUNCATE ate para o dono; gatilho de insercao calcula `chain_seq`/`prev_hash`/`row_hash` sob `pg_advisory_xact_lock`; `admin_audit_hash(r)` recalcula).
 - V015: views `admin_v_*` (sem `password_hash`, `google_sub`, `token_hash`, `birth_date`), unica leitura do `cifrai_backoffice` (papel: `docs/runbooks/papel-backoffice.md`). Excecao a "sem GRANT": `GRANT` condicional ao papel existir; `lib/backoffice-grants.sql` reaplica.
+- V017: `sync_batches.duration_ms`/`progress_epoch` (nullable, CHECK >= 0; expostas ao fim de `admin_v_sync_batches`) e `pending_deletion` em `ck_user_auth_events_reason`. Privilégios inalterados.
 - Todas as tabelas e views administrativas tem `REVOKE ALL FROM cifrai_app` (default privileges tratam view como tabela). Teste: `db/tests/admin-privileges.mjs`.
 
 ## Funcoes SECURITY DEFINER (V016, F1-26.2)

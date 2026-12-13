@@ -139,11 +139,11 @@ export function useTuner(options: UseTunerOptions = {}): UseTuner {
   const trackerRef = useRef<ReturnType<TunerEngine['createTracker']> | null>(null);
   const targetRef = useRef<TunerTarget>('auto');
   const [instrument, setInstrumentState] = useState<InstrumentId>(initialInstrument);
-  const [twelfthFret, setTwelfthState] = useState(true);
-  const twelfthRef = useRef(true);
+  const [twelfthFret, setTwelfthState] = useState(false);
+  const twelfthRef = useRef(false);
   const configRef = useRef<TunerConfig>({
     instrument: initialInstrument,
-    fret: isBassInstrument(initialInstrument) ? 'twelfth' : 'open',
+    fret: 'open',
     a4Hz,
   });
   // Invalida start() em voo quando stop()/desmontagem acontece antes de terminar.

@@ -428,18 +428,21 @@ describe('TunerScreen', () => {
       const { tone } = setup();
       await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
       const toggle = screen.getByRole('switch', { name: t('tuner.bass.fret12') });
-      expect(toggle).toHaveAttribute('aria-checked', 'true');
-      await user.click(toggle);
       expect(toggle).toHaveAttribute('aria-checked', 'false');
       expect(screen.getByText(t('tuner.bass.fret12.off'))).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Ouvir Lá' }));
       expect(tone.playString).toHaveBeenCalledWith(3, 'bass', 'open');
+      await user.click(toggle);
+      expect(toggle).toHaveAttribute('aria-checked', 'true');
+      await user.click(screen.getByRole('button', { name: 'Ouvir Lá' }));
+      expect(tone.playString).toHaveBeenCalledWith(3, 'bass', 'twelfth');
     });
 
     it('afina o baixo na 12ª casa (E1 uma oitava acima = 82,41 Hz) na corda 4', async () => {
       const user = userEvent.setup();
       const { sources } = setup();
       await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
+      await user.click(screen.getByRole('switch', { name: t('tuner.bass.fret12') }));
       await user.click(screen.getByRole('button', { name: t('tuner.start') }));
       await screen.findByText(t('tuner.rest'));
       feed(sources[0]!, 82.41);
@@ -471,7 +474,7 @@ describe('TunerScreen', () => {
       );
     });
 
-    it('5 cordas: 5 tarraxas, corda 5 = Si, tom na 12ª casa e persistência', async () => {
+    it('5 cordas: 5 tarraxas, corda 5 = Si, tom (corda solta por padrão) e persistência', async () => {
       const user = userEvent.setup();
       const { tone } = setup();
       await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
@@ -480,7 +483,7 @@ describe('TunerScreen', () => {
       expect(screen.getByRole('button', { name: '5ª Si' })).toBeInTheDocument();
       expect(screen.getByText(t('tuner.bass.lowB'))).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Ouvir Si' }));
-      expect(tone.playString).toHaveBeenCalledWith(5, 'bass5', 'twelfth');
+      expect(tone.playString).toHaveBeenCalledWith(5, 'bass5', 'open');
       expect(localStorage.getItem('cifrai.tuner.instrument')).toBe('bass5');
     });
 
@@ -513,6 +516,7 @@ describe('TunerScreen', () => {
       const { sources } = setup();
       await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass') }));
       await user.click(screen.getByRole('button', { name: t('tuner.instrument.bass5') }));
+      await user.click(screen.getByRole('switch', { name: t('tuner.bass.fret12') }));
       await user.click(screen.getByRole('button', { name: t('tuner.start') }));
       await screen.findByText(t('tuner.rest'));
       feed(sources[sources.length - 1]!, 61.74);

@@ -34,3 +34,19 @@ export function shuffledIndices(n: number, seed: string): number[] {
   if (n >= 2 && order.every((value, i) => value === i)) order.push(order.shift() as number);
   return order;
 }
+
+/**
+ * Permutação estável por semente para as opções de múltipla escolha. Ao contrário de `shuffledIndices`,
+ * pode devolver a identidade: forçar a troca com n = 2 deixaria a resposta certa sempre na 2ª posição.
+ */
+export function shuffledOptionOrder(n: number, seed: string): number[] {
+  const order = Array.from({ length: n }, (_, i) => i);
+  const random = mulberry32(hashSeed(`mc:${seed}`));
+  for (let i = n - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    const a = order[i] as number;
+    order[i] = order[j] as number;
+    order[j] = a;
+  }
+  return order;
+}

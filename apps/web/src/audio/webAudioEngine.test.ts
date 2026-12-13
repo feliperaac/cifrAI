@@ -59,7 +59,7 @@ describe('WebAudioEngine (AudioContext simulado)', () => {
   describe('variantes do grave (F3-08)', () => {
     const E_BASS = 41.2;
 
-    it('padrão é o som atual: ganhos e buffers idênticos ao que já existia', () => {
+    it('padrão: baixo em "Celular suave" (escolha do usuário) e violão no som atual', () => {
       const a = createMockContext();
       createWebAudioEngine(a.asContext()).playNote(E_BASS, { lowEnd: true, velocity: 1 });
       const b = createMockContext();
@@ -67,8 +67,16 @@ describe('WebAudioEngine (AudioContext simulado)', () => {
         lowEnd: true,
         velocity: 1,
       });
-      expect(a.started[0]?.gain).toBeCloseTo(0.3, 6);
+      expect(a.started[0]?.gain).toBeCloseTo(0.3 * LOW_END_LEVEL_MATCH.bassPhone.bass, 6);
       expect(b.started[0]?.gain).toBeCloseTo(0.3, 6);
+      const g = createMockContext();
+      createWebAudioEngine(g.asContext(), { random: () => 0.5 }).playChord(EM, { velocity: 1 });
+      const gCurrent = createMockContext();
+      createWebAudioEngine(gCurrent.asContext(), {
+        guitarVariant: 'current',
+        random: () => 0.5,
+      }).playChord(EM, { velocity: 1 });
+      expect(g.started.map((s) => s.gain)).toEqual(gCurrent.started.map((s) => s.gain));
     });
 
     it('variante no baixo: ganho de igualação de nível; nota aguda ou sem lowEnd não muda', () => {

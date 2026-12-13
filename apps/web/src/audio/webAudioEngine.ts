@@ -26,10 +26,12 @@ export interface WebAudioEngineOptions {
   /** Injetável para testes (jitter de tempo/velocidade). */
   random?: () => number;
   /**
-   * Timbre do baixo e das cordas graves do violão (< 200 Hz). Padrão 'current' (som atual); as
-   * demais variantes (F3-08) só entram depois que o usuário escolher (tela /dev/audio).
+   * Timbre do baixo e das cordas graves do violão (< 200 Hz) ao mesmo tempo (tela /dev/audio).
+   * Sem isto valem os padrões: baixo 'bassPhone' (escolhido pelo usuário), violão 'current'.
    */
   lowEndVariant?: LowEndVariantId;
+  bassVariant?: LowEndVariantId;
+  guitarVariant?: LowEndVariantId;
 }
 
 class WebAudioEngine implements AudioEngine {
@@ -39,14 +41,16 @@ class WebAudioEngine implements AudioEngine {
   private readonly compressor: DynamicsCompressorNode;
   private voices = new Set<Voice>();
   private readonly random: () => number;
-  private readonly lowEndVariant: LowEndVariantId;
+  private readonly bassVariant: LowEndVariantId;
+  private readonly guitarVariant: LowEndVariantId;
 
   constructor(
     private readonly ctx: AudioContext,
     options: WebAudioEngineOptions,
   ) {
     this.random = options.random ?? Math.random;
-    this.lowEndVariant = options.lowEndVariant ?? 'current';
+    this.bassVariant = options.bassVariant ?? options.lowEndVariant ?? 'bassPhone';
+    this.guitarVariant = options.guitarVariant ?? options.lowEndVariant ?? 'current';
     this.master = ctx.createGain();
     this.master.gain.value = MASTER_GAIN;
     this.compressor = ctx.createDynamicsCompressor();
@@ -64,7 +68,7 @@ class WebAudioEngine implements AudioEngine {
     const cached = this.cache.get(key);
     if (cached !== undefined) return cached;
     if (this.usesVariant(note)) {
-      const samples = renderLowEnd(this.lowEndVariant, {
+      const samples = renderLowEnd(this.guitarVariant, {
         frequency: note.frequency,
         sampleRate: this.ctx.sampleRate,
         instrument: 'guitar',
@@ -89,15 +93,15 @@ class WebAudioEngine implements AudioEngine {
   }
 
   private usesVariant(note: ChordNote): boolean {
-    return note.stringIndex <= 2 && usesLowEndVariant(this.lowEndVariant, note.frequency);
+    return note.stringIndex <= 2 && usesLowEndVariant(this.guitarVariant, note.frequency);
   }
 
   private noteBuffer(frequency: number, lowEnd: boolean): AudioBuffer {
     const key = `note:${frequency.toFixed(4)}:${lowEnd ? 'low' : 'std'}`;
     const cached = this.cache.get(key);
     if (cached !== undefined) return cached;
-    if (lowEnd && usesLowEndVariant(this.lowEndVariant, frequency)) {
-      const rendered = renderLowEnd(this.lowEndVariant, {
+    if (lowEnd && usesLowEndVariant(this.bassVariant, frequency)) {
+      const rendered = renderLowEnd(this.bassVariant, {
         frequency,
         sampleRate: this.ctx.sampleRate,
         instrument: 'bass',
@@ -121,8 +125,8 @@ class WebAudioEngine implements AudioEngine {
     source.buffer = this.noteBuffer(frequency, options.lowEnd ?? false);
     const gain = this.ctx.createGain();
     const match =
-      (options.lowEnd ?? false) && usesLowEndVariant(this.lowEndVariant, frequency)
-        ? LOW_END_LEVEL_MATCH[this.lowEndVariant].bass
+      (options.lowEnd ?? false) && usesLowEndVariant(this.bassVariant, frequency)
+        ? LOW_END_LEVEL_MATCH[this.bassVariant].bass
         : 1;
     gain.gain.value = NOTE_GAIN * velocity * match;
     source.connect(gain);
@@ -147,7 +151,7 @@ class WebAudioEngine implements AudioEngine {
       const source = this.ctx.createBufferSource();
       source.buffer = this.bufferFor(note);
       const gain = this.ctx.createGain();
-      const match = this.usesVariant(note) ? LOW_END_LEVEL_MATCH[this.lowEndVariant].guitar : 1;
+      const match = this.usesVariant(note) ? LOW_END_LEVEL_MATCH[this.guitarVariant].guitar : 1;
       gain.gain.value = NOTE_GAIN * (velocities[i] ?? 1) * match;
       source.connect(gain);
       gain.connect(this.master);

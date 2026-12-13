@@ -8,7 +8,7 @@ import {
   moveItem,
   orderAnswerText,
 } from './exerciseLogic';
-import { shuffledIndices } from './shuffle';
+import { shuffledIndices, shuffledOptionOrder } from './shuffle';
 
 const base = { id: 'u99.l01.e01', prompt: 'p', explanation: 'e' };
 const pairs: MatchPairsExercise = {
@@ -70,5 +70,21 @@ describe('shuffledIndices', () => {
         expect(shuffledIndices(n, seed)).toEqual(result);
       }
     }
+  });
+});
+
+describe('shuffledOptionOrder', () => {
+  it('é permutação estável e espalha a posição da opção original 0', () => {
+    const positions = new Set<number>();
+    for (let k = 0; k < 40; k += 1) {
+      const a = shuffledOptionOrder(4, `u00.l01.e${k}`);
+      expect([...a].sort()).toEqual([0, 1, 2, 3]);
+      expect(shuffledOptionOrder(4, `u00.l01.e${k}`)).toEqual(a);
+      positions.add(a.indexOf(0));
+    }
+    expect(positions.size).toBe(4);
+    const two = new Set<number>();
+    for (let k = 0; k < 40; k += 1) two.add(shuffledOptionOrder(2, `x${k}`).indexOf(0));
+    expect(two.size).toBe(2);
   });
 });

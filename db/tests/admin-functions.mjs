@@ -137,7 +137,7 @@ try {
   const intFns = fnList.filter((f) => f.proname.startsWith('int_'));
   check(
     'existem funcoes bo_*, sync_* e int_*',
-    boFns.length === 21 && syncFns.length === 3 && intFns.length >= 5,
+    boFns.length === 23 && syncFns.length === 3 && intFns.length >= 5,
     `${boFns.length}/${syncFns.length}/${intFns.length}`,
   );
   const priv = async (c, role, sig) =>
@@ -560,6 +560,263 @@ try {
     UA,
   ]);
   check('bo_admin_get: cifrai_app sem EXECUTE (42501)', appErr?.code === '42501', appErr?.message);
+
+  // ---- bo_audit_list e bo_metrics_daily (V019, F1-26.6e)
+  const alist = (a, s, o = {}) =>
+    boCall('bo_audit_list', [
+      a,
+      s,
+      o.limit ?? null,
+      o.before ?? null,
+      o.action ?? null,
+      o.result ?? null,
+      o.target ?? null,
+      req(),
+      IP,
+      UA,
+    ]);
+  const HASH_KEYS = [
+    'prev_hash',
+    'row_hash',
+    'pii_salt',
+    'pii_digest',
+    'details',
+    'ip',
+    'user_agent',
+  ];
+  const nReadBefore = await num(
+    mig,
+    `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'admin.read' AND details::jsonb ->> 'scope' = 'audit_log'`,
+  );
+  const al1 = await alist(adminId, sidOk, { limit: 5 });
+  check(
+    'bo_audit_list: devolve 5 itens com os campos da tela e next_cursor',
+    al1.ok === true &&
+      al1.items.length === 5 &&
+      al1.next_cursor !== null &&
+      [
+        'chain_seq',
+        'occurred_at',
+        'admin_id',
+        'admin_email',
+        'action',
+        'target_user_id',
+        'result',
+        'reason',
+        'request_id',
+      ].every((k) => k in al1.items[0]),
+    JSON.stringify(al1).slice(0, 300),
+  );
+  check(
+    'bo_audit_list: nenhum campo de hash/sal/digest/details/ip/ua no JSON (canarios)',
+    al1.items.every((it) => HASH_KEYS.every((k) => !(k in it))) &&
+      !/prev_hash|row_hash|pii_salt|pii_digest/.test(JSON.stringify(al1)),
+  );
+  const aHexRow = await one(
+    mig,
+    `SELECT encode(row_hash, 'hex') AS rh, encode(pii_digest, 'hex') AS pd, pii_salt::text AS ps FROM admin_audit_log ORDER BY chain_seq DESC LIMIT 1`,
+  );
+  const alAll = JSON.stringify(await alist(adminId, sidOk, { limit: 100 }));
+  check(
+    'bo_audit_list: valores reais de row_hash/pii_digest/pii_salt nao aparecem',
+    !alAll.includes(aHexRow.rh) && !alAll.includes(aHexRow.pd) && !alAll.includes(aHexRow.ps),
+  );
+  check(
+    'bo_audit_list: ordem chain_seq decrescente e admin_email resolvido',
+    al1.items.every(
+      (it, i) => i === 0 || Number(it.chain_seq) < Number(al1.items[i - 1].chain_seq),
+    ) &&
+      (await alist(adminId, sidOk, { limit: 100, action: 'admin.read' })).items.some(
+        (it) => it.admin_email === adminEmail.toLowerCase(),
+      ),
+  );
+  // cursor estavel: paginar tudo em paginas de 7, sem repeticao nem buraco, mesmo com linhas novas entrando no meio
+  const seen = [];
+  let cur = null;
+  let pages = 0;
+  let injected = false;
+  const snapTop = Number((await one(mig, 'SELECT max(chain_seq) AS n FROM admin_audit_log')).n);
+  do {
+    const r = await alist(adminId, sidOk, { limit: 7, before: cur ?? snapTop + 1 });
+    if (!r.ok) throw new Error(`paginacao: ${JSON.stringify(r)}`);
+    r.items.forEach((it) => seen.push(Number(it.chain_seq)));
+    cur = r.next_cursor === null ? null : Number(r.next_cursor);
+    pages++;
+    if (!injected) {
+      injected = true;
+      await boCall('bo_login_record_attempt', [null, 'unknown_admin', req(), IP, UA]);
+    }
+  } while (cur !== null && pages < 400);
+  const expectSeq = (
+    await mig.query(
+      'SELECT chain_seq FROM admin_audit_log WHERE chain_seq <= $1 ORDER BY chain_seq DESC',
+      [snapTop],
+    )
+  ).rows.map((r) => Number(r.chain_seq));
+  check(
+    `bo_audit_list: cursor estavel (${pages} paginas, ${seen.length} linhas, sem repeticao/buraco com insercao no meio)`,
+    JSON.stringify(seen) === JSON.stringify(expectSeq),
+    `${seen.length} vs ${expectSeq.length}`,
+  );
+  const alT = await alist(adminId, sidOk, { limit: 100, action: 'admin.disable_user' });
+  check(
+    'bo_audit_list: filtros por acao e resultado',
+    alT.ok &&
+      alT.items.every((it) => it.action === 'admin.disable_user') &&
+      (await alist(adminId, sidOk, { limit: 100, result: 'denied' })).items.every(
+        (it) => it.result === 'denied',
+      ),
+  );
+  check(
+    'bo_audit_list: a leitura foi auditada (admin.read scope audit_log)',
+    (await num(
+      mig,
+      `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'admin.read' AND result = 'ok' AND details::jsonb ->> 'scope' = 'audit_log'`,
+    )) > nReadBefore,
+  );
+  const nDen0 = await num(
+    mig,
+    `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'admin.read' AND result = 'denied'`,
+  );
+  const alDen = [
+    ['sessao inexistente', await alist(adminId, randomUUID())],
+    ['sessao de outro admin', await alist(adminId, sidViewer)],
+    ['sessao revogada', await alist(adminId, sidRev)],
+    ['sessao expirada', await alist(adminId, sidExp)],
+  ];
+  for (const [n, r] of alDen)
+    check(
+      `bo_audit_list: ${n} recusada SESSION_INVALID sem dados`,
+      r.ok === false && r.code === 'SESSION_INVALID' && !('items' in r),
+      JSON.stringify(r),
+    );
+  const alBad = [
+    await alist(adminId, sidOk, { limit: 0 }),
+    await alist(adminId, sidOk, { limit: 101 }),
+    await alist(adminId, sidOk, { result: 'x' }),
+    await alist(adminId, sidOk, { before: 0 }),
+    await alist(adminId, sidOk, { action: 'a'.repeat(65) }),
+  ];
+  check(
+    'bo_audit_list: argumentos invalidos recusados INVALID_ARGUMENT',
+    alBad.every((r) => r.ok === false && r.code === 'INVALID_ARGUMENT'),
+    JSON.stringify(alBad),
+  );
+  check(
+    'bo_audit_list: cada recusa gravou auditoria denied (4 sessao + 5 argumento) e a viewer le (sessao sem step-up)',
+    (await num(
+      mig,
+      `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'admin.read' AND result = 'denied'`,
+    )) -
+      nDen0 ===
+      9 && (await alist(viewerId, sidViewer, { limit: 3 })).ok === true,
+  );
+  check(
+    'bo_audit_list: o backoffice continua sem SELECT na tabela base',
+    (await errOf(bo, 'SELECT chain_seq FROM cifrai.admin_audit_log LIMIT 1'))?.code === '42501',
+  );
+  const alApp = await errOf(
+    app,
+    'SELECT cifrai.bo_audit_list($1, $2, NULL, NULL, NULL, NULL, NULL, $3, $4, $5)',
+    [adminId, sidOk, req(), IP, UA],
+  );
+  check('bo_audit_list: cifrai_app sem EXECUTE (42501)', alApp?.code === '42501', alApp?.message);
+  check(
+    'bo_audit_list e bo_metrics_daily: PUBLIC sem EXECUTE',
+    !(await priv(
+      mig,
+      'public',
+      'cifrai.bo_audit_list(uuid, uuid, integer, bigint, text, text, uuid, text, inet, text)',
+    )) && !(await priv(mig, 'public', 'cifrai.bo_metrics_daily(date, date)')),
+  );
+
+  // metricas: mesma saida da view na mesma janela, janela invalida recusada, cifrai_app sem acesso
+  const mu = [];
+  for (const [i, d] of ['2001-03-02', '2001-03-02', '2001-03-05', '2001-03-09'].entries()) {
+    const id = await mkUser(`m${i}`);
+    created.users.push(id);
+    mu.push(id);
+    await mig.query(
+      `UPDATE users SET created_at = ($2::date + time '23:59:59')::timestamp AT TIME ZONE 'UTC' WHERE id = $1`,
+      [id, d],
+    );
+    await mig.query(
+      `INSERT INTO daily_activity (user_id, local_date, xp, lessons_completed) VALUES ($1, $2, $3, $4), ($1, '2001-03-12', 7, 1)`,
+      [id, d, 10 * (i + 1), i],
+    );
+  }
+  await mig.query(`UPDATE users SET created_at = '2001-03-10 00:00:00+00' WHERE id = $1`, [mu[3]]);
+  const norm = (rows) =>
+    JSON.stringify(
+      rows.map((r) => [
+        r.day,
+        Number(r.signups),
+        Number(r.active_users),
+        Number(r.xp),
+        Number(r.lessons_completed),
+      ]),
+    );
+  for (const [f, t] of [
+    ['2001-03-01', '2001-03-31'],
+    ['2001-03-02', '2001-03-02'],
+    ['2001-03-09', '2001-03-10'],
+    ['2001-03-10', '2001-03-11'],
+    ['2000-01-01', '2000-01-31'],
+  ]) {
+    const viaFn = (
+      await bo.query(
+        'SELECT day::text AS day, signups, active_users, xp, lessons_completed FROM cifrai.bo_metrics_daily($1::date, $2::date)',
+        [f, t],
+      )
+    ).rows;
+    const viaView = (
+      await bo.query(
+        'SELECT day::text AS day, signups, active_users, xp, lessons_completed FROM cifrai.admin_v_metrics_daily WHERE day >= $1::date AND day <= $2::date ORDER BY day',
+        [f, t],
+      )
+    ).rows;
+    check(
+      `bo_metrics_daily == admin_v_metrics_daily em ${f}..${t} (${viaFn.length} dias)`,
+      norm(viaFn) === norm(viaView),
+      `${norm(viaFn)} vs ${norm(viaView)}`,
+    );
+  }
+  const mWin = (
+    await bo.query(
+      `SELECT day::text AS day, signups, active_users FROM cifrai.bo_metrics_daily('2001-03-01', '2001-03-31')`,
+    )
+  ).rows;
+  check(
+    'bo_metrics_daily: borda UTC (23:59:59 conta no dia; 00:00:00 do dia seguinte no outro) e dias ordenados',
+    Number(mWin.find((r) => r.day === '2001-03-02')?.signups) === 2 &&
+      Number(mWin.find((r) => r.day === '2001-03-10')?.signups) === 1 &&
+      mWin.every((r, i) => i === 0 || mWin[i - 1].day < r.day),
+    JSON.stringify(mWin),
+  );
+  for (const [n, f, t] of [
+    ['NULL', null, '2001-03-01'],
+    ['invertida', '2001-03-02', '2001-03-01'],
+    ['367 dias', '2001-01-01', '2002-01-02'],
+  ])
+    await expectErr(
+      bo,
+      `bo_metrics_daily: janela ${n} recusada (CA401)`,
+      'SELECT * FROM cifrai.bo_metrics_daily($1::date, $2::date)',
+      [f, t],
+      'CA401',
+    );
+  check(
+    'bo_metrics_daily: 366 dias aceita',
+    (await errOf(bo, 'SELECT * FROM cifrai.bo_metrics_daily($1::date, $2::date)', [
+      '2001-01-01',
+      '2002-01-01',
+    ])) === null,
+  );
+  const mApp = await errOf(
+    app,
+    `SELECT * FROM cifrai.bo_metrics_daily('2001-03-01', '2001-03-02')`,
+  );
+  check('bo_metrics_daily: cifrai_app sem EXECUTE (42501)', mApp?.code === '42501', mApp?.message);
 
   // =====================================================================================================================
   // 3. Recusas (denied): auditam e nao mexem em nada

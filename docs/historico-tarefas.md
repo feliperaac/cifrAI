@@ -53,3 +53,5 @@
 
 - [x] F1-26.5 `backend-api` (= F1-27, lado API) `POST`/`DELETE /v1/account/deletion` com reautenticação, confirmação `EXCLUIR` e janela de 7 dias (opção de excluir na hora) (VL-0070)
 - [x] F1-26.6c `postgres-db` migração V018 com `bo_admin_get(p_admin_id uuid)` (e-mail, `totp_secret_enc`, papel; só `cifrai_backoffice`, `search_path` fixo, teste em `admin-functions.mjs`): hoje o `/me` e o step-up dependem de cache em memória do e-mail (reiniciar a API derruba as sessões admin) (V018 entregue, VL-0072; a API ainda usa o cache até a F1-26.6b)
+
+- [x] F1-26.6e `postgres-db` V019: leitura do `admin_audit_log` pelo backoffice (`bo_audit_list`) e `bo_metrics_daily(from, to)` com índices (pedida pela B1 da F1-26.6b, VL-0073); VL-0074

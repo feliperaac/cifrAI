@@ -57,6 +57,9 @@ services:
 
   proxy:
     <<: *hardening
+    environment:
+      # Prod: o host do admin recusa (403) requisicao sem Cf-Access-Jwt-Assertion; fixo, nao vem do .env.
+      ADMIN_REQUIRE_ACCESS: '1'
     cap_add: [NET_BIND_SERVICE]
     read_only: true
     tmpfs: [/tmp]

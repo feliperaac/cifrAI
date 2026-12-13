@@ -68,6 +68,12 @@ services:
       PG_BACKOFFICE_PASSWORD: ${PG_BACKOFFICE_PASSWORD:-}
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      # Agendador in-process (exige ADMIN_ENABLED=1; UMA replica). Vazio = desligado; intervalos vazios = padrao da API.
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-}
+      SCHEDULER_DELETIONS_INTERVAL_SECONDS: ${SCHEDULER_DELETIONS_INTERVAL_SECONDS:-}
+      SCHEDULER_PURGE_INTERVAL_SECONDS: ${SCHEDULER_PURGE_INTERVAL_SECONDS:-}
+      # So para o CLI reapply-deletions (ledger de versoes antigas do HMAC); vazio = ausente.
+      DELETION_HMAC_KEY_V1: ${DELETION_HMAC_KEY_V1:-}
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:
@@ -111,6 +117,9 @@ services:
       DEFAULT_SNI: ${DEFAULT_SNI:-localhost}
       TLS_MODE: ${TLS_MODE:-internal}
       TRUSTED_EDGE_PROXIES: ${TRUSTED_EDGE_PROXIES:-192.168.20.203/32}
+      # Host do admin = hostname de ADMIN_ORIGIN (ADR-0007). ADMIN_REQUIRE_ACCESS=1 so em prod (compose.prod.yaml).
+      ADMIN_HOST: ${ADMIN_HOST:-admin.localhost}
+      ADMIN_REQUIRE_ACCESS: ${ADMIN_REQUIRE_ACCESS:-}
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config
     ports:

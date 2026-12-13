@@ -33,6 +33,8 @@ aplica retenção (só depois do sucesso) e chama o hook de envio. Antes de **to
 Verificação: a última linha impressa é o caminho do arquivo; `cd backups && sha256sum -c cifrai-*.dump.age.sha256` dá `OK`;
 confirme a cópia fora da VM (`rclone ls remoto:cifrai`). Agendamento: unit/timer systemd em `infra/systemd/` (ver `backup-agendado.md`).
 
+**Âncora da auditoria (ADR-0007).** Com o admin em uso, o `backup.sh` também grava `cifrai-<UTC>.dump.audit-anchor` (`chain_seq` e `row_hash` do último elo de `admin_audit_log`, lidos antes do dump; não é segredo). Envie junto ao dump (`BACKUP_ANCHOR_FILE` no `BACKUP_UPLOAD_CMD`), de preferência a um local que quem escreve no banco não alcance. Após restaurar: `infra/scripts/verify-audit-anchor.sh <arquivo>` e `verify-audit` da CLI (`docs/runbooks/admin-deploy.md`, seção Restore). Ainda NÃO exercitado com banco real (só `bash -n`).
+
 ## 3. Restaurar (teste periódico: faça pelo menos mensalmente)
 Padrão seguro: Postgres descartável (container próprio, `--network none`, sem porta, removido ao final). Não mexe no stack.
 ```

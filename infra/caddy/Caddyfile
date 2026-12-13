@@ -20,6 +20,13 @@
 	tls {$TLS_MODE:internal}
 	encode zstd gzip
 
+	# O admin (ADR-0007) vive so no host ADMIN_HOST (bloco abaixo). Neste host /admin e /admin-api nao existem:
+	# 404 antes de qualquer proxy (sem cair no fallback SPA do web).
+	@adminpaths path /admin /admin/* /admin-api /admin-api/*
+	handle @adminpaths {
+		respond 404
+	}
+
 	handle_path /api/* {
 		# Sobrescreve o XFF com o IP do cliente ja resolvido (so confia em Cf-Connecting-Ip vindo de TRUSTED_EDGE_PROXIES).
 		# Sem isto o Caddy anexaria o IP do peer (a VM do tunel) e a API veria todos como um IP so no rate limit.
@@ -37,5 +44,61 @@
 		?X-Content-Type-Options nosniff
 		?Referrer-Policy strict-origin-when-cross-origin
 		Permissions-Policy "microphone=(self)"
+	}
+}
+
+# Suite de administracao (ADR-0007, F1-26.7). Host proprio = host de ADMIN_ORIGIN (a API responde 404 a outro Host e
+# exige Origin igual a ADMIN_ORIGIN nos POST). ADMIN_HOST deve ser o hostname de ADMIN_ORIGIN (sem esquema/porta).
+# Em prod o host fica atras do Cloudflare Access (politica + AUD: docs/runbooks/admin-deploy.md). Defesa em profundidade:
+# com ADMIN_REQUIRE_ACCESS=1 (fixado em compose.prod.yaml) o Caddy recusa (403) toda requisicao sem Cf-Access-Jwt-Assertion;
+# a validacao criptografica do JWT (assinatura, emissor, aud, exp) e da API (CF_ACCESS_*), nao do Caddy.
+# Em dev (ADMIN_REQUIRE_ACCESS vazio) nao ha Access e a requisicao passa.
+{$ADMIN_HOST:admin.localhost} {
+	tls {$TLS_MODE:internal}
+	encode zstd gzip
+
+	@noaccess {
+		expression "'{$ADMIN_REQUIRE_ACCESS:}' == '1'"
+		not header Cf-Access-Jwt-Assertion *
+	}
+	handle @noaccess {
+		header Cache-Control "no-store"
+		respond 403
+	}
+
+	# CSP restritiva: nada de terceiros (sem Google Identity), sem script/estilo inline, sem frames, sem plugins.
+	# connect-src 'self' basta: o SPA chama /admin-api na mesma origem. O header do web (CSP do app) e removido no proxy.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		Permissions-Policy "microphone=(), camera=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-origin
+		>Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+	}
+
+	# API do admin: nunca cacheavel (a API tambem envia no-store; aqui e imposto).
+	handle /admin-api/* {
+		header >Cache-Control "no-store"
+		reverse_proxy api:3000 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	redir /admin /admin/ 308
+	redir / /admin/ 308
+
+	# SPA do admin e seus assets (servidos pelo servico web; sem service worker no admin). index.html sempre revalidado.
+	@spa path /admin/* /assets/*
+	handle @spa {
+		reverse_proxy web:8080 {
+			header_down -Content-Security-Policy
+		}
+	}
+
+	handle {
+		respond 404
 	}
 }

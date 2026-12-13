@@ -14,6 +14,9 @@
 #   BACKUP_REQUIRE_ENCRYPTION   padrao 1: falha se nao houver BACKUP_AGE_RECIPIENT (o dump tem e-mail e hash de senha).
 #                               0 = excecao EXPLICITA: avisa e grava em claro (so testes/descarte)
 #   BACKUP_KEEP_DAYS            retencao em dias (padrao 14; 0 desliga a limpeza)
+#   (ancora) grava <dump>.audit-anchor com chain_seq e row_hash do ultimo elo de admin_audit_log (ADR-0007), lido ANTES do
+#                               dump; nao e segredo (hash de uma linha de auditoria). Copie-a para FORA da VM (BACKUP_ANCHOR_FILE no
+#                               BACKUP_UPLOAD_CMD) e, de preferencia, para um local que o atacante do banco nao reescreva. Ver docs/runbooks/admin-deploy.md.
 #   BACKUP_UPLOAD_CMD           comando shell executado ao final com BACKUP_FILE e BACKUP_SHA256_FILE no ambiente
 #                               (copia para FORA da VM, ex.: rclone/scp/s3). Sem isto o backup mora no mesmo disco do banco.
 # AVISO: este script NAO substitui a copia fora da VM. Perdeu a VM/disco, perdeu o banco e o backup junto.
@@ -21,7 +24,7 @@ set -euo pipefail
 umask 077
 
 case "${1:-}" in
-  -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   "") ;;
   *) echo "Argumento desconhecido: $1 (use --help)" >&2; exit 2 ;;
 esac
@@ -60,10 +63,30 @@ TS="$(date -u +%Y%m%dT%H%M%SZ)"
 BASE="cifrai-$TS.dump"
 PARCIAL="$BACKUP_DIR/$BASE.partial"
 FINAL_CLARO="$BACKUP_DIR/$BASE"
-trap 'rm -f "$PARCIAL" "$FINAL_CLARO.age.partial"' EXIT
+BACKUP_OK=0
+# A ancora so fica se o backup terminar (senao apontaria para um dump que nao existe).
+trap 'rm -f "$PARCIAL" "$FINAL_CLARO.age.partial"; [ "$BACKUP_OK" -eq 1 ] || rm -f "$FINAL_CLARO.audit-anchor"' EXIT
 
 PGX=("${COMPOSE[@]}" exec -T postgres)
 "${PGX[@]}" pg_isready -q -U cifrai_mig -d cifrai || die "servico postgres do compose nao esta pronto (suba o stack antes)"
+
+# Ancora da cadeia de auditoria: lida antes do dump (o dump tem esse elo ou outros mais novos). Mesmo papel do dump
+# (cifrai_mig, dono da tabela; so le). Tabela ausente (antes da V014) = sem ancora, sem erro.
+ANCORA=""
+TEM_AUDIT="$("${PGX[@]}" psql -X -qAt -U cifrai_mig -d cifrai -c "SELECT to_regclass('cifrai.admin_audit_log') IS NOT NULL" | tr -d '[:space:]')"
+if [ "$TEM_AUDIT" = "t" ]; then
+  LINHA="$("${PGX[@]}" psql -X -qAt -F ' ' -U cifrai_mig -d cifrai -c "SELECT chain_seq, encode(row_hash, 'hex') FROM cifrai.admin_audit_log ORDER BY chain_seq DESC LIMIT 1" | tr -d '\r')"
+  if [ -n "$LINHA" ]; then
+    ANCORA_SEQ="${LINHA%% *}"
+    ANCORA_HASH="${LINHA##* }"
+    [[ "$ANCORA_SEQ" =~ ^[0-9]+$ && "$ANCORA_HASH" =~ ^[0-9a-f]{64}$ ]] || die "ancora de auditoria em formato inesperado"
+    ANCORA="$BACKUP_DIR/$BASE.audit-anchor"
+    printf 'chain_seq=%s\nrow_hash=%s\ncreated_utc=%s\n' "$ANCORA_SEQ" "$ANCORA_HASH" "$TS" >"$ANCORA"
+    echo "==> ancora da auditoria: chain_seq=$ANCORA_SEQ"
+  else
+    echo "    auditoria vazia: sem ancora"
+  fi
+fi
 
 echo "==> pg_dump -Fc --no-large-objects (banco cifrai, papel cifrai_mig; a app nao usa large objects)"
 "${PGX[@]}" pg_dump -Fc --no-large-objects --exclude-schema=pg_catalog -U cifrai_mig -d cifrai >"$PARCIAL"
@@ -95,17 +118,18 @@ chmod 600 "$FINAL"
 SHAFILE="$FINAL.sha256"
 (cd "$BACKUP_DIR" && sha256sum "$(basename "$FINAL")" >"$(basename "$SHAFILE")")
 chmod 600 "$SHAFILE"
+BACKUP_OK=1
 echo "==> backup: $FINAL ($(wc -c <"$FINAL") bytes)"
 echo "    sha256: $(cut -d' ' -f1 "$SHAFILE")"
 
 if [ "$KEEP_DAYS" -gt 0 ]; then
   # Limpa so apos sucesso, e so nomes que este script gera.
-  find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'cifrai-*.dump' -o -name 'cifrai-*.dump.age' -o -name 'cifrai-*.dump.sha256' -o -name 'cifrai-*.dump.age.sha256' \) \
+  find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'cifrai-*.dump' -o -name 'cifrai-*.dump.age' -o -name 'cifrai-*.dump.sha256' -o -name 'cifrai-*.dump.age.sha256' -o -name 'cifrai-*.dump.audit-anchor' \) \
     -mtime +"$KEEP_DAYS" -print -delete | sed 's/^/    removido (retencao): /'
 fi
 
 if [ -n "${BACKUP_UPLOAD_CMD:-}" ]; then
   echo "==> enviando para fora da VM (BACKUP_UPLOAD_CMD)"
-  BACKUP_FILE="$FINAL" BACKUP_SHA256_FILE="$SHAFILE" bash -c "$BACKUP_UPLOAD_CMD" || die "BACKUP_UPLOAD_CMD falhou (o backup local foi mantido em $FINAL)"
+  BACKUP_FILE="$FINAL" BACKUP_SHA256_FILE="$SHAFILE" BACKUP_ANCHOR_FILE="$ANCORA" bash -c "$BACKUP_UPLOAD_CMD" || die "BACKUP_UPLOAD_CMD falhou (o backup local foi mantido em $FINAL)"
 fi
 echo "$FINAL"

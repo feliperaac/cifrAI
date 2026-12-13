@@ -25,7 +25,15 @@
 	@assets path /assets/*
 	header @assets Cache-Control "public, max-age=31536000, immutable"
 
-	@nocache path / /index.html /sw.js /registerSW.js /manifest.webmanifest
+	# Admin (ADR-0007): 2a entrada do Vite em /admin/. Rotas do SPA (sem arquivo correspondente) caem no index do admin,
+	# nao no do app. O proxy so encaminha /admin/* e /assets/* no host do admin.
+	@adminspa {
+		path /admin /admin/*
+		not file
+	}
+	rewrite @adminspa /admin/index.html
+
+	@nocache path / /index.html /admin /admin/ /admin/index.html /sw.js /registerSW.js /manifest.webmanifest
 	header @nocache Cache-Control "no-cache"
 
 	try_files {path} /index.html

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { KEY_MISMATCH } from '../account/types.js';
 import { deletionHmac, type DeletionHmacKey } from '../account/executor.js';
 import { generateRecoveryCodes, hashRecoveryCode } from '../admin/recovery.js';
 import { sealSecret } from '../admin/seal.js';
@@ -96,6 +97,8 @@ export interface ReapplySummary {
   reapplied: number;
   denied: number;
   failed: number;
+  /** Versoes de chave recusadas pelo banco (`key_mismatch`, V024): configuracao errada; so as versoes, nunca valores. */
+  keyMismatchVersions: number[];
 }
 
 /**
@@ -107,10 +110,16 @@ export async function reapplyDeletions(
   ops: AdminOpsStore,
   keys: readonly DeletionHmacKey[],
 ): Promise<ReapplySummary> {
-  const summary: ReapplySummary = { scanned: 0, reapplied: 0, denied: 0, failed: 0 };
+  const summary: ReapplySummary = {
+    scanned: 0,
+    reapplied: 0,
+    denied: 0,
+    failed: 0,
+    keyMismatchVersions: [],
+  };
   for (const key of keys) {
     let after: string | null = null;
-    for (;;) {
+    scan: for (;;) {
       const ids = await ops.listUserIds(after, REAPPLY_BATCH);
       if (ids.length === 0) break;
       after = ids[ids.length - 1] ?? null;
@@ -126,7 +135,10 @@ export async function reapplyDeletions(
         try {
           const r = await ops.reapplyDeletion(id, key.secret, key.version, `cli-${randomUUID()}`);
           if (r.ok) summary.reapplied += 1;
-          else summary.denied += 1;
+          else if (r.code === KEY_MISMATCH) {
+            summary.keyMismatchVersions.push(key.version);
+            break scan;
+          } else summary.denied += 1;
         } catch {
           summary.failed += 1;
         }

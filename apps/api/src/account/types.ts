@@ -1,3 +1,6 @@
+/** Recusa do banco (V024): a chave HMAC difere da impressao ja registrada para a versao. Falha de configuracao, nao se repete. */
+export const KEY_MISMATCH = 'key_mismatch';
+
 export type CancelDeletionResult = 'cancelled' | 'not_pending' | 'not_cancellable';
 
 export interface ScheduledDeletion {

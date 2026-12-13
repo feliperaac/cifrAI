@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import type { DeletionExecutionStore } from './types.js';
+import { KEY_MISMATCH, type DeletionExecutionStore } from './types.js';
 
 export interface DeletionHmacKey {
   /** Segredo rotacionavel (>= 32 bytes). Vai ao banco so como parametro ligado de `bo_execute_deletion`; nunca nos logs. */
@@ -20,6 +20,8 @@ export interface DeletionRunSummary {
   denied: number;
   /** Falhas inesperadas (banco fora, etc.); a conta continua agendada e a proxima rodada tenta de novo. */
   failed: number;
+  /** true se o banco recusou a chave (`key_mismatch`, V024): a rodada para na hora; falha de configuracao. */
+  keyMismatch: boolean;
   /** Ids listados como vencidos nesta rodada (so uuid; usado pelo alerta de atraso, nunca vai para log). */
   dueIds: string[];
 }
@@ -56,6 +58,7 @@ export class AccountDeletionExecutor {
       executed: 0,
       denied: 0,
       failed: 0,
+      keyMismatch: false,
       dueIds: ids,
     };
     for (const id of ids) {
@@ -68,7 +71,12 @@ export class AccountDeletionExecutor {
           `deletion-${randomUUID()}`,
         );
         if (r.ok) summary.executed += 1;
-        else summary.denied += 1;
+        else if (r.code === KEY_MISMATCH) {
+          // Todas as proximas teriam a mesma recusa (e cada uma gera auditoria): para aqui.
+          summary.keyMismatch = true;
+          summary.denied += 1;
+          break;
+        } else summary.denied += 1;
       } catch (err) {
         summary.failed += 1;
         // Sem id do usuario nem mensagem do banco: so a classe do erro.

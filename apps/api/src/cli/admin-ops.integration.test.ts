@@ -435,11 +435,24 @@ describe.skipIf(!enabled)('rotinas operacionais do back-office (PostgreSQL real)
       expect((await reapplyDeletions(ops(), [KEY])).reapplied).toBe(0);
     });
 
-    it('chave errada ou versao diferente nao apaga ninguem; funcao recusa HMAC fora do ledger', async () => {
+    it('chave errada na versao ja registrada: key_mismatch auditado e ninguem e apagado; versao desconhecida nao apaga', async () => {
       const id = await mkUser();
       const other = { secret: randomBytes(32), version: KEY.version };
-      expect((await reapplyDeletions(ops(), [other, { ...KEY, version: 62 }])).reapplied).toBe(0);
-      const r = await ops().reapplyDeletion(id, other.secret, other.version, 'f1-26-6f-x');
+      const s = await reapplyDeletions(ops(), [other, { ...KEY, version: 62 }]);
+      expect(s.reapplied).toBe(0);
+      const r = await ops().reapplyDeletion(id, other.secret, other.version, 'f1-26-6f-km');
+      expect(r).toEqual({ ok: false, code: 'key_mismatch' });
+      expect(await n(`SELECT count(*) AS n FROM users WHERE id = $1::uuid`, [id])).toBe(1);
+      expect(
+        await n(
+          `SELECT count(*) AS n FROM admin_audit_log WHERE request_id = 'f1-26-6f-km' AND result = 'denied'`,
+        ),
+      ).toBe(1);
+    });
+
+    it('chave certa com HMAC fora do ledger: NOT_IN_LEDGER (auditado) e a conta fica', async () => {
+      const id = await mkUser();
+      const r = await ops().reapplyDeletion(id, KEY.secret, KEY.version, 'f1-26-6f-x');
       expect(r).toEqual({ ok: false, code: 'NOT_IN_LEDGER' });
       expect(await n(`SELECT count(*) AS n FROM users WHERE id = $1::uuid`, [id])).toBe(1);
       expect(

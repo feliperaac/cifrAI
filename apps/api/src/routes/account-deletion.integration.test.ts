@@ -24,7 +24,7 @@ const UA_PATTERN = 'f1-26-5-%';
 const IP = '203.0.113.9';
 const HOST = 'app.test';
 const RIO = 'America/Rio_Branco';
-const KEY = { secret: Buffer.alloc(32, 9), version: 1 };
+const KEY = { secret: Buffer.alloc(32, 9), version: 41 };
 
 describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', () => {
   let db: Database;
@@ -306,7 +306,7 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
     expect(
       await createPostgresDeletionExecutionStore(schDb).execute(
         u.id,
-        1,
+        KEY.version,
         KEY.secret,
         'f1-26-5-again',
       ),
@@ -351,7 +351,7 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
     await s.del(u.bearer);
     const denied = await createPostgresDeletionExecutionStore(schDb).execute(
       u.id,
-      1,
+      KEY.version,
       KEY.secret,
       'f1-26-5-notdue',
     );
@@ -359,9 +359,10 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
     expect(await userRow(u.id)).not.toBeUndefined();
     await expect(
       db.withConnection((c) =>
-        c.query(`SELECT cifrai.bo_execute_deletion($1::uuid, 1::smallint, $2::bytea, 'x')`, [
+        c.query(`SELECT cifrai.bo_execute_deletion($1::uuid, $3::smallint, $2::bytea, 'x')`, [
           u.id,
           KEY.secret,
+          KEY.version,
         ]),
       ),
     ).rejects.toMatchObject({ code: '42501' });
@@ -415,7 +416,7 @@ describe.skipIf(!enabled)('exclusao de conta pelo titular (PostgreSQL real)', ()
       )
     ).rows;
     expect(ledger).toHaveLength(1);
-    expect(ledger[0]).toMatchObject({ source: source, hmac_key_version: 1 });
+    expect(ledger[0]).toMatchObject({ source: source, hmac_key_version: KEY.version });
     expect(ledger[0]!.raw).not.toContain(u.id);
     expect(ledger[0]!.raw).not.toContain(u.email);
     const audit = (

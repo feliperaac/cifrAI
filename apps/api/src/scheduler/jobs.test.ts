@@ -92,5 +92,30 @@ describe('jobs do agendador', () => {
       expect(logged).toEqual(['deletion.executor.stalled']);
       expect(errors).toEqual([{ code: '42501', hours: 24 }]);
     });
+
+    it('key_mismatch: alerta deletion.hmac_key_mismatch (so code), suspende o job e nao chama o banco de novo', async () => {
+      let executes = 0;
+      const errors: [Record<string, unknown>, string][] = [];
+      const store: DeletionExecutionStore = {
+        listDue: async () => ['a', 'b'],
+        execute: async () => {
+          executes += 1;
+          return { ok: false, code: 'key_mismatch' };
+        },
+      };
+      const t = { v: 0 };
+      const job = deletionsJob(
+        new AccountDeletionExecutor(store, { secret: Buffer.alloc(32, 1), version: 1 }),
+        60_000,
+        { logger: { error: (o, m) => errors.push([o, m]) }, now: () => t.v },
+      );
+      expect(await job.run()).toMatchObject({ keyMismatch: 1 });
+      expect(executes).toBe(1);
+      expect(errors).toEqual([[{ code: 'key_mismatch' }, 'deletion.hmac_key_mismatch']]);
+      t.v = 2 * 3_600_000;
+      expect(await job.run()).toMatchObject({ suspended: 1 });
+      expect(executes).toBe(1);
+      expect(errors).toHaveLength(2);
+    });
   });
 });

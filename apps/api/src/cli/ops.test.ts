@@ -173,8 +173,34 @@ describe('reapply-deletions', () => {
       },
     });
     const s = await reapplyDeletions(ops, [key]);
-    expect(s).toEqual({ scanned: REAPPLY_BATCH + 3, reapplied: 1, denied: 1, failed: 1 });
+    expect(s).toEqual({
+      scanned: REAPPLY_BATCH + 3,
+      reapplied: 1,
+      denied: 1,
+      failed: 1,
+      keyMismatchVersions: [],
+    });
     expect(new Set(applied)).toEqual(inLedger);
+  });
+
+  it('key_mismatch: para a varredura dessa versao, registra so a versao e segue para as outras chaves', async () => {
+    let calls = 0;
+    const versions: number[] = [];
+    const ops = stub({
+      listUserIds: async (after) => (after ? [] : [uuid(1), uuid(2)]),
+      ledgerMatch: async (v, hmacs) => {
+        versions.push(v);
+        return hmacs;
+      },
+      reapplyDeletion: async () => {
+        calls += 1;
+        return { ok: false, code: 'key_mismatch' };
+      },
+    });
+    const s = await reapplyDeletions(ops, [key, { secret: Buffer.alloc(32, 1), version: 1 }]);
+    expect(calls).toBe(2); // 1 por chave: nao repete para os demais ids
+    expect(versions).toEqual([3, 1]);
+    expect(s).toMatchObject({ reapplied: 0, denied: 0, failed: 0, keyMismatchVersions: [3, 1] });
   });
 
   it('varre uma vez por chave (versoes antigas)', async () => {

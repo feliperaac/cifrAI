@@ -2,7 +2,7 @@
 // ATENCAO: so rodar em Postgres EFEMERO (pnpm validate --db). Os papeis reais exigem dados COMMITADOS (cada papel tem a sua
 // conexao) e a auditoria e imutavel: as linhas de teste ficam na admin_audit_log. Usuarios/admins de teste sao removidos no fim.
 // Env: PGHOST, PGPORT, PGDATABASE; senhas: PGPASSWORD (cifrai_app), PG_MIG_PASSWORD, PG_BACKOFFICE_PASSWORD.
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const pg = await import('pg')
@@ -1888,14 +1888,14 @@ try {
   created.users.push(rA, rB);
   await mkProgress(rA, 2, 50);
   await mig.query(
-    `INSERT INTO deletion_ledger (user_hmac, hmac_key_version, requested_at, scheduled_for, source) VALUES ($1, 1, now(), now(), 'self')
+    `INSERT INTO deletion_ledger (user_hmac, hmac_key_version, requested_at, scheduled_for, source) VALUES ($1, 3, now(), now(), 'self')
      ON CONFLICT DO NOTHING`,
     [hmacOf(rA)],
   );
   const m1 = (
     await ops.query(
       'SELECT m FROM cifrai.bo_deletion_ledger_match($1::smallint, $2::bytea[]) AS m',
-      [1, [hmacOf(rA), hmacOf(rB)]],
+      [3, [hmacOf(rA), hmacOf(rB)]],
     )
   ).rows.map((r) => r.m);
   check(
@@ -1911,7 +1911,7 @@ try {
   );
   const denyWhere = `action = 'system.reapply_deletion' AND result = 'denied' AND target_user_id = $1`;
   const denyBefore = (await auditRows(denyWhere, [rB])).length;
-  const rBad = await boCall('bo_reapply_deletion', [rB, KEY, 1, req()]);
+  const rBad = await boCall('bo_reapply_deletion', [rB, KEY, 3, req()]);
   check(
     'M1: HMAC valido de OUTRO usuario no ledger nao apaga a conta B (NOT_IN_LEDGER)',
     rBad.code === 'NOT_IN_LEDGER' &&
@@ -1924,7 +1924,7 @@ try {
     denyAudit.length === denyBefore + 1 && denyAudit.at(-1).details.code === 'NOT_IN_LEDGER',
     JSON.stringify(denyAudit.at(-1)),
   );
-  const rWrongKey = await boCall('bo_reapply_deletion', [rA, Buffer.alloc(32, 0x11), 1, req()]);
+  const rWrongKey = await boCall('bo_reapply_deletion', [rA, Buffer.alloc(32, 0x11), 3, req()]);
   check(
     'M1: chave errada para a conta A tambem e recusada (A intacta)',
     rWrongKey.code === 'NOT_IN_LEDGER' &&
@@ -1932,7 +1932,7 @@ try {
   );
   const rWrongVer = await boCall('bo_reapply_deletion', [rA, KEY, 2, req()]);
   check('M1: versao de chave sem ledger e recusada', rWrongVer.code === 'NOT_IN_LEDGER');
-  const rOk = await boCall('bo_reapply_deletion', [rA, KEY, 1, req()]);
+  const rOk = await boCall('bo_reapply_deletion', [rA, KEY, 3, req()]);
   check(
     'M1: par casado (A + chave) reaplica a exclusao: A removida, B intacta',
     rOk.ok === true &&
@@ -1949,8 +1949,47 @@ try {
       )
     ).length >= 1,
   );
-  const rGone = await boCall('bo_reapply_deletion', [rA, KEY, 1, req()]);
+  const rGone = await boCall('bo_reapply_deletion', [rA, KEY, 3, req()]);
   check('M1: reapply de conta ja removida: USER_NOT_FOUND', rGone.code === 'USER_NOT_FOUND');
+
+  // V024: impressao da chave registrada na 1a execucao real (v3 = KEY); chave diferente na mesma versao: key_mismatch
+  const fps = async (v) =>
+    (
+      await mig.query(
+        'SELECT fingerprint FROM deletion_hmac_key_fingerprints WHERE key_version = $1',
+        [v],
+      )
+    ).rows;
+  check(
+    'V024: execucao real registrou 1 impressao (32 bytes) para a versao 3',
+    (await fps(3)).length === 1 && (await fps(3))[0].fingerprint.length === 32,
+  );
+  check(
+    'V024: a impressao nao e a chave nem sha256(chave)',
+    Buffer.compare((await fps(3))[0].fingerprint, KEY) !== 0 &&
+      Buffer.compare((await fps(3))[0].fingerprint, createHash('sha256').update(KEY).digest()) !==
+        0,
+  );
+  const rK = await mkUser('reapply-k');
+  created.users.push(rK);
+  await mig.query(
+    `INSERT INTO deletion_ledger (user_hmac, hmac_key_version, requested_at, scheduled_for, source) VALUES ($1, 3, now(), now(), 'self')
+     ON CONFLICT DO NOTHING`,
+    [hmacOf(rK, Buffer.alloc(32, 0x22))],
+  );
+  const kmR = await boCall('bo_reapply_deletion', [rK, Buffer.alloc(32, 0x22), 3, req()]);
+  check(
+    'V024: reapply com chave de impressao diferente na versao 3: key_mismatch (conta intacta, sem valores no retorno)',
+    kmR.ok === false &&
+      kmR.code === 'key_mismatch' &&
+      Object.keys(kmR).length === 2 &&
+      (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [rK])) === 1,
+    JSON.stringify(kmR),
+  );
+  check(
+    'V024: key_mismatch do reapply auditado denied',
+    (await auditRows(denyWhere, [rK])).at(-1)?.details.code === 'key_mismatch',
+  );
 
   // N1/N2 (V022): papel cifrai_scheduler e HMAC do ledger calculado no banco.
   {
@@ -2163,6 +2202,7 @@ try {
       const id = await mk(`n2-len-${len}`);
       await makeDue(id);
       const key = Buffer.alloc(len, len);
+      await mig.query('DELETE FROM deletion_hmac_key_fingerprints WHERE key_version = 8'); // a versao 8 reusa varias chaves so neste teste
       const r = await boCall('bo_execute_deletion', [id, 8, key, req()]);
       const row = (
         await mig.query(
@@ -2203,7 +2243,63 @@ try {
       JSON.stringify(ndue),
     );
     // reapply (ops) continua coerente com a nova execucao: reaplica conta recriada com o mesmo id? (so o par casado)
-    await mig.query('DELETE FROM deletion_ledger WHERE hmac_key_version IN (7, 8, 9)');
+    // V024: chave falsa para versao ja registrada (7 = KEYV): key_mismatch no scheduler; nada apagado, ledger intacto
+    const idF = await mk('n2-fake-key');
+    await makeDue(idF);
+    const lF = await ledgerCount();
+    const fake = await boCall('bo_execute_deletion', [idF, 7, Buffer.alloc(32, 0x33), req()]);
+    check(
+      'V024: chave falsa na versao registrada: key_mismatch, conta e ledger intactos, retorno sem valores',
+      fake.ok === false &&
+        fake.code === 'key_mismatch' &&
+        Object.keys(fake).length === 2 &&
+        (await ledgerCount()) === lF &&
+        (await num(mig, 'SELECT count(*) AS n FROM users WHERE id = $1', [idF])) === 1,
+      JSON.stringify(fake),
+    );
+    check(
+      'V024: versao nova (10) ainda nao registrada: NOT_DUE nao registra impressao',
+      (await boCall('bo_execute_deletion', [future, 10, Buffer.alloc(32, 0x44), req()])).code ===
+        'NOT_DUE' &&
+        (await num(
+          mig,
+          'SELECT count(*) AS n FROM deletion_hmac_key_fingerprints WHERE key_version = 10',
+        )) === 0,
+    );
+    const okF = await boCall('bo_execute_deletion', [idF, 7, KEYV, req()]);
+    check('V024: chave verdadeira continua executando (v7)', okF.ok === true, JSON.stringify(okF));
+    // privilegios: nenhum papel de aplicacao/infra toca a tabela nem a auxiliar
+    for (const [who, c] of [
+      ['app', app],
+      ['scheduler', sched],
+      ['backoffice', bo],
+      ['ops', ops],
+    ]) {
+      for (const op of ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
+        check(
+          `V024: ${who} sem ${op} em deletion_hmac_key_fingerprints`,
+          !(
+            await one(c, 'SELECT has_table_privilege(current_user, $1, $2) AS p', [
+              'cifrai.deletion_hmac_key_fingerprints',
+              op,
+            ])
+          ).p,
+        );
+      }
+      check(
+        `V024: ${who} sem EXECUTE em int_deletion_key_check`,
+        !(
+          await one(c, 'SELECT has_function_privilege(current_user, $1, $2) AS p', [
+            'cifrai.int_deletion_key_check(smallint,bytea,boolean)',
+            'EXECUTE',
+          ])
+        ).p,
+      );
+    }
+    await mig.query('DELETE FROM deletion_ledger WHERE hmac_key_version IN (7, 8, 9, 10)');
+    await mig.query(
+      'DELETE FROM deletion_hmac_key_fingerprints WHERE key_version IN (7, 8, 9, 10)',
+    );
   }
 
   // B1: desativada por outro motivo, agendada e cancelada continua desativada; a ativa volta ativa.

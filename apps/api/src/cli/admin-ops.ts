@@ -123,6 +123,12 @@ async function main(): Promise<number> {
     io.print(
       `reapply-deletions: ${s.scanned} usuarios verificados, ${s.reapplied} exclusoes reaplicadas, ${s.denied} recusadas, ${s.failed} falhas (chaves: ${deletionKeys.length})`,
     );
+    if (s.keyMismatchVersions.length > 0) {
+      console.error(
+        `ERRO key_mismatch: o banco recusou a chave HMAC das versoes [${s.keyMismatchVersions.join(', ')}] (difere da impressao digital registrada). Configuracao errada: corrija DELETION_HMAC_KEY*/versao e rode de novo; nada foi reaplicado para essas versoes.`,
+      );
+      return 2;
+    }
     return s.failed > 0 ? 1 : 0;
   } catch (err) {
     console.error(`Falha inesperada (${(err as { code?: string }).code ?? 'sem codigo'}).`);

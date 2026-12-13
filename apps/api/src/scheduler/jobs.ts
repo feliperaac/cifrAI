@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AccountDeletionExecutor } from '../account/executor.js';
+import { KEY_MISMATCH } from '../account/types.js';
 import type { SchedulerJob } from './scheduler.js';
 
 export interface LogPurger {
@@ -41,6 +42,8 @@ export function deletionsJob(
   const firstSeen = new Map<string, number>();
   let lastOk = now();
   let lastAlert = -Infinity;
+  // Chave HMAC recusada pelo banco: configuracao errada nao se corrige sozinha; suspende ate reiniciar com a chave certa.
+  let keyMismatch = false;
 
   const throttled = (fn: () => void): void => {
     const t = now();
@@ -53,6 +56,10 @@ export function deletionsJob(
     name: 'deletions',
     intervalMs,
     async run() {
+      if (keyMismatch) {
+        throttled(() => opts.logger?.error({ code: KEY_MISMATCH }, 'deletion.hmac_key_mismatch'));
+        return { due: 0, executed: 0, denied: 0, failed: 0, overdue: 0, suspended: 1 };
+      }
       let s;
       try {
         s = await executor.runDue();
@@ -71,6 +78,11 @@ export function deletionsJob(
         throw err;
       }
       lastOk = now();
+      if (s.keyMismatch) {
+        keyMismatch = true;
+        lastAlert = -Infinity;
+        throttled(() => opts.logger?.error({ code: KEY_MISMATCH }, 'deletion.hmac_key_mismatch'));
+      }
       const t = now();
       const still = new Set(s.dueIds);
       for (const id of firstSeen.keys()) if (!still.has(id)) firstSeen.delete(id);
@@ -90,6 +102,7 @@ export function deletionsJob(
         denied: s.denied,
         failed: s.failed,
         overdue: ages.length,
+        ...(s.keyMismatch ? { keyMismatch: 1 } : {}),
       };
     },
   };

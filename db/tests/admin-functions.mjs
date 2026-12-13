@@ -137,7 +137,7 @@ try {
   const intFns = fnList.filter((f) => f.proname.startsWith('int_'));
   check(
     'existem funcoes bo_*, sync_* e int_*',
-    boFns.length === 20 && syncFns.length === 3 && intFns.length >= 5,
+    boFns.length === 21 && syncFns.length === 3 && intFns.length >= 5,
     `${boFns.length}/${syncFns.length}/${intFns.length}`,
   );
   const priv = async (c, role, sig) =>
@@ -458,6 +458,108 @@ try {
   await boCall('bo_account_activate', [viewerId, Buffer.from('enc'), [], req()]);
   await mig.query(`UPDATE admin_accounts SET role = 'viewer' WHERE id = $1`, [viewerId]);
   const sidViewer = await newSession(viewerId, true);
+
+  // ---- bo_admin_get (V018, F1-26.6c)
+  const adminGet = (a, s) => boCall('bo_admin_get', [a, s, req(), IP, UA]);
+  const ag = await adminGet(adminId, sidOk);
+  check(
+    'bo_admin_get: sessao valida devolve e-mail, papel, segredo TOTP cifrado e step-up',
+    ag.ok === true &&
+      ag.admin_id === adminId &&
+      ag.email === adminEmail.toLowerCase() &&
+      ag.role === 'owner' &&
+      ag.totp_secret_enc_b64 === Buffer.from('enc').toString('base64') &&
+      ag.stepup_at !== null,
+    JSON.stringify(ag),
+  );
+  check(
+    'bo_admin_get: sem step-up devolve stepup_at null; nao vaza hash de senha nem recovery codes',
+    (await adminGet(adminId, sidNoStep)).stepup_at === null &&
+      !JSON.stringify(ag).includes('argon2') &&
+      !JSON.stringify(ag).includes('rc-hash') &&
+      !('password_hash' in ag) &&
+      !('recovery_code_hashes' in ag),
+  );
+  check(
+    'bo_admin_get: viewer devolve role viewer',
+    (await adminGet(viewerId, sidViewer)).role === 'viewer',
+  );
+  const nAudBefore = await num(
+    mig,
+    `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'admin.get'`,
+  );
+  const agDenied = [
+    ['sessao inexistente', await adminGet(adminId, randomUUID())],
+    ['sessao de outro admin', await adminGet(adminId, sidViewer)],
+    ['admin inexistente', await adminGet(randomUUID(), sidOk)],
+  ];
+  for (const [n, r] of agDenied)
+    check(
+      `bo_admin_get: ${n} recusada SESSION_INVALID`,
+      r.ok === false && r.code === 'SESSION_INVALID',
+      JSON.stringify(r),
+    );
+  const sidExp = await newSession(adminId, false);
+  const sidRev = await newSession(adminId, false);
+  const sidAbs = await newSession(adminId, false);
+  await mig.query(
+    `UPDATE admin_sessions SET expires_at = now() - interval '1 second' WHERE id = $1`,
+    [sidExp],
+  );
+  await mig.query(`UPDATE admin_sessions SET revoked_at = now() WHERE id = $1`, [sidRev]);
+  await mig.query(
+    `UPDATE admin_sessions SET created_at = now() - interval '9 hours', absolute_expires_at = now() - interval '1 second' WHERE id = $1`,
+    [sidAbs],
+  );
+  for (const [n, sid] of [
+    ['expirada (ociosa)', sidExp],
+    ['revogada', sidRev],
+    ['expirada (absoluta)', sidAbs],
+  ]) {
+    const r = await adminGet(adminId, sid);
+    check(
+      `bo_admin_get: sessao ${n} recusada`,
+      r.ok === false && r.code === 'SESSION_INVALID',
+      JSON.stringify(r),
+    );
+  }
+  const inactiveId = await boCall('bo_account_create', [
+    `${TAG}-inativo@example.invalid`,
+    'argon2-x',
+    req(),
+  ]);
+  created.admins.push(inactiveId);
+  await boCall('bo_account_activate', [inactiveId, Buffer.from('enc'), [], req()]);
+  const sidInact = await newSession(inactiveId, false);
+  check(
+    'bo_admin_get: admin ativo antes de desativar',
+    (await adminGet(inactiveId, sidInact)).ok === true,
+  );
+  await mig.query(`UPDATE admin_accounts SET disabled_at = now() WHERE id = $1`, [inactiveId]);
+  const rInact = await adminGet(inactiveId, sidInact);
+  check(
+    'bo_admin_get: admin desativado recusado',
+    rInact.ok === false && rInact.code === 'SESSION_INVALID',
+    JSON.stringify(rInact),
+  );
+  check(
+    'bo_admin_get: cada recusa gravou auditoria denied (7) e o sucesso nao grava',
+    (await num(mig, `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'admin.get'`)) -
+      nAudBefore ===
+      7 &&
+      (await num(
+        mig,
+        `SELECT count(*) AS n FROM admin_audit_log WHERE action = 'admin.get' AND result <> 'denied'`,
+      )) === 0,
+  );
+  const appErr = await errOf(app, 'SELECT cifrai.bo_admin_get($1, $2, $3, $4, $5)', [
+    adminId,
+    sidOk,
+    req(),
+    IP,
+    UA,
+  ]);
+  check('bo_admin_get: cifrai_app sem EXECUTE (42501)', appErr?.code === '42501', appErr?.message);
 
   // =====================================================================================================================
   // 3. Recusas (denied): auditam e nao mexem em nada

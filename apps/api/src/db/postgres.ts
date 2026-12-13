@@ -71,7 +71,7 @@ export interface PostgresDatabase extends Database {
 /** Cria o pool unico do processo. Nao conecta ate a primeira consulta (a API sobe mesmo com o banco fora). */
 export function createPostgresDatabase(
   cfg: PostgresConfig,
-  opts: { onPoolError?: (err: Error) => void } = {},
+  opts: { onPoolError?: (err: Error) => void; applicationName?: string } = {},
 ): PostgresDatabase {
   const pool = new pg.Pool({
     ...(cfg.connectionString
@@ -89,7 +89,7 @@ export function createPostgresDatabase(
     keepAlive: true,
     // Fixa UTC na sessao mesmo que o papel nao tenha o ALTER ROLE.
     options: '-c timezone=UTC',
-    application_name: 'cifrai-api',
+    application_name: opts.applicationName ?? 'cifrai-api',
     types: typeParsers,
   });
   pool.on('error', opts.onPoolError ?? logIdleError);

@@ -57,6 +57,17 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-172.31.250.10}
       APP_ORIGINS: ${APP_ORIGINS:-}
       CONTENT_DIR: /app/content/units
+      # Suite de administracao (ADR-0007, plugin /admin-api). Desligada por padrao: ADMIN_ENABLED vazio = sem rotas e sem
+      # pool do cifrai_backoffice. Ligada, a API recusa subir sem os segredos abaixo (e, em producao, sem Cloudflare Access).
+      ADMIN_ENABLED: ${ADMIN_ENABLED:-}
+      ADMIN_ORIGIN: ${ADMIN_ORIGIN:-}
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-}
+      ADMIN_TOTP_KEY: ${ADMIN_TOTP_KEY:-}
+      DELETION_HMAC_KEY: ${DELETION_HMAC_KEY:-}
+      DELETION_HMAC_KEY_VERSION: ${DELETION_HMAC_KEY_VERSION:-1}
+      PG_BACKOFFICE_PASSWORD: ${PG_BACKOFFICE_PASSWORD:-}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:

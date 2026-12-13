@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { loadAdminConfig, type AdminConfig } from './admin/config.js';
 
 // Variaveis vazias no compose (VAR=) chegam como string vazia; tratamos como ausentes.
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -111,6 +112,8 @@ export interface AppConfig {
   contentDir: string | undefined;
   contentExtraDirs: string[];
   progress: ProgressConfig;
+  /** Plugin `/admin-api` (ADR-0007); undefined = desligado (padrao). */
+  admin: AdminConfig | undefined;
 }
 
 export interface PostgresConfig {
@@ -162,6 +165,22 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
   if (parsed.success && parsed.data.NODE_ENV === 'production' && isSet(env.CONTENT_EXTRA_DIRS)) {
     problems.push('CONTENT_EXTRA_DIRS: nao permitido em producao (conteudo de fixture so em dev)');
   }
+  const adminResult = parsed.success
+    ? loadAdminConfig(env, {
+        nodeEnv: parsed.data.NODE_ENV,
+        sessionSecret: parsed.data.SESSION_SECRET,
+        postgres: {
+          connectionString: undefined,
+          host: parsed.data.PG_HOST,
+          port: parsed.data.PG_PORT,
+          database: parsed.data.PG_DATABASE,
+          user: parsed.data.PG_USER,
+          password: undefined,
+          poolMax: parsed.data.PG_POOL_MAX,
+        },
+      })
+    : { admin: undefined, problems: [] };
+  problems.push(...adminResult.problems);
   if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
   const e = parsed.data;
   return {
@@ -197,5 +216,6 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       dailyEventQuota: e.SYNC_DAILY_EVENT_QUOTA,
       maxGuestClaimsPerUser: e.GUEST_CLAIMS_MAX_PER_USER,
     },
+    admin: adminResult.admin,
   };
 }

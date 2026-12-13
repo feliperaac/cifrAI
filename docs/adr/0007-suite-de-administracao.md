@@ -44,6 +44,15 @@ Tomadas pelo usuário depois da segunda opinião do Gemini ("sigo com seus ponto
 - **Data no erro:** `403 ACCOUNT_PENDING_DELETION` passa a levar `error.details.scheduledFor` (ISO UTC), campo aditivo do formato único; só aparece depois da prova de credencial (login) e nunca em senha errada.
 - **V017 usado:** `sync_batches.duration_ms/progress_epoch` gravados pelo sync; `login_failed` com `reason = 'pending_deletion'` para conta em exclusão. Eventos `deletion_requested`/`deletion_cancelled` gravados pela API (fail-open).
 
+### Notas de implementação da F1-26.6, fatia A (2026-12-12, `backend-api`; prevalecem sobre o texto abaixo)
+
+- **Plugin e config:** `apps/api/src/admin/` (plugin Fastify em `/admin-api`, sem importar a camada de usuário além de utilitários genéricos: hasher argon2, `AttemptLimiter`, `errors`). Só é registrado com `ADMIN_ENABLED=1`, e então a API **recusa subir** sem `ADMIN_ORIGIN` https, `ADMIN_SESSION_SECRET` (≠ `SESSION_SECRET`), `ADMIN_TOTP_KEY` (32 bytes), `DELETION_HMAC_KEY` (+versão), `PG_BACKOFFICE_PASSWORD` e, em produção, `CF_ACCESS_*`. Pool próprio do `cifrai_backoffice` (usuário fixo no código; ignora `DATABASE_URL`).
+- **Portões por requisição:** `Host` ≠ `ADMIN_ORIGIN` → 404 (o app não enxerga o admin); Cloudflare Access (JWT RS256 via `jose`/JWKS do time) → 403 `ACCESS_DENIED`; método não seguro exige `Origin` exato (403 `CSRF_REJECTED`) e `application/json` (415); depois sessão + `X-CSRF-Token` (HMAC do token de sessão, por sessão). Todas as respostas: `X-Robots-Tag: noindex, nofollow`, `Cache-Control: no-store`.
+- **Login de uma etapa** (`code` = TOTP ou recovery code), 401 `INVALID_CREDENTIALS` idêntico para e-mail inexistente, senha errada, código errado e conta inativa/desativada (argon2 de fachada para igualar o tempo). Limites: 5/15 min por IP (rate-limit) e por conta (reserva antes do verify, sucesso devolve; vale também para e-mail inexistente), step-up 5 falhas/15 min por admin, 120 req/min por sessão.
+- **Banco:** o serviço só chama `bo_*`. Recusa esperada (`{ok:false}`) volta com COMMIT (`withTransaction` só dá ROLLBACK em exceção). Falha de login grava `admin.login_failed` com `outcome` (conta inativa usa `unknown_admin` com o `admin_id`).
+- **Lacuna no banco (para o `postgres-db`):** não há função que devolva e-mail/segredo TOTP/papel por `admin_id`; `/me` e o step-up usam um cache em memória `sessionId -> e-mail` preenchido no login (reiniciar a API derruba as sessões). Proposta: `bo_admin_get(p_admin_id uuid)` (e-mail, `totp_secret_enc`, papel) e remover o cache.
+- **Step-up:** `POST /admin-api/auth/stepup` (TOTP novo; recusas auditadas `admin.stepup` denied); guard `createRequireStepUp(service)` (`onRequest: [authenticate, requireStepUp]`) para as ações destrutivas da fatia B.
+
 ## Contexto
 
 O usuário pediu uma página de administração **não listada** no app para acompanhar cadastros e logs de usuário, limpar o progresso de uma conta quando solicitado e operar a conta (revogar sessões, desativar, excluir). Pediu também que o próprio usuário possa **excluir a conta no perfil** (F1-27).

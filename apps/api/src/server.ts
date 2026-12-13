@@ -1,6 +1,8 @@
 import { buildApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
 import { ContentLoadError, loadContentCatalog, DEFAULT_CONTENT_DIR } from './content/catalog.js';
+import { BACKOFFICE_DB_USER } from './admin/config.js';
+import { createPostgresAdminStore } from './repositories/admin-repository.js';
 import { createPostgresDatabase } from './db/postgres.js';
 
 async function main(): Promise<void> {
@@ -27,7 +29,36 @@ async function main(): Promise<void> {
   }
 
   const db = createPostgresDatabase(config.postgres);
-  const app = await buildApp({ config, db, catalog });
+  // Pool PROPRIO do papel cifrai_backoffice, so se o admin estiver ligado (nunca reaproveita o pool do cifrai_app).
+  const adminDb = config.admin
+    ? createPostgresDatabase(config.admin.postgres, { applicationName: 'cifrai-admin' })
+    : undefined;
+  const app = await buildApp({
+    config,
+    db,
+    catalog,
+    ...(config.admin && adminDb
+      ? { admin: { config: config.admin, store: createPostgresAdminStore(adminDb) } }
+      : {}),
+  });
+  if (config.admin && adminDb) {
+    app.log.info({ origin: config.admin.origin }, 'admin plugin enabled');
+    // Defesa em profundidade: o pool do admin tem de ser o papel do back-office. Banco fora na partida: so avisa.
+    try {
+      const who = await createPostgresAdminStore(adminDb).currentUser();
+      if (who !== BACKOFFICE_DB_USER) {
+        console.error(
+          JSON.stringify({ level: 'fatal', msg: 'admin pool is not the back-office role' }),
+        );
+        process.exit(1);
+      }
+    } catch (err) {
+      app.log.warn(
+        { code: (err as { code?: unknown }).code },
+        'admin role check skipped (db unavailable)',
+      );
+    }
+  }
   app.log.info({ contentVersion: catalog.version }, 'content loaded');
 
   let shuttingDown = false;
@@ -40,6 +71,7 @@ async function main(): Promise<void> {
     try {
       await app.close();
       await db.close();
+      await adminDb?.close();
       process.exit(0);
     } catch (err) {
       app.log.error({ err }, 'error during shutdown');

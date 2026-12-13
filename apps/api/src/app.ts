@@ -4,13 +4,18 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import { createCloudflareAccessVerifier, type AccessVerifier } from './admin/access.js';
+import type { AdminConfig } from './admin/config.js';
+import { ADMIN_PREFIX, adminPlugin } from './admin/plugin.js';
+import { AdminAuthService, type AdminLimits } from './admin/service.js';
+import type { AdminStore } from './admin/types.js';
 import { AccountService } from './account/service.js';
 import { createSafeActivityLog } from './activity/safe.js';
 import type { ActivityLog } from './activity/types.js';
 import { registerCredentials } from './auth/csrf.js';
 import { createGoogleVerifier, type GoogleVerifier } from './auth/google.js';
 import { registerUserGuard } from './auth/guard.js';
-import { createArgon2Hasher } from './auth/password.js';
+import { createArgon2Hasher, type PasswordHasher } from './auth/password.js';
 import { AuthService } from './auth/service.js';
 import { DEFAULT_PROGRESS_CONFIG, type AppConfig } from './config.js';
 import { emptyCatalog, type ContentCatalog } from './content/catalog.js';
@@ -57,6 +62,24 @@ export interface BuildAppOptions {
   progressStore?: ProgressStore;
   /** Substitui o relogio do servico de progresso (testes de tempo). */
   now?: () => Date;
+  /**
+   * Plugin `/admin-api` (ADR-0007). Ausente = rota inexistente (desligado por padrao). O `store` precisa usar o pool do
+   * papel `cifrai_backoffice`, nunca o `db` do app (o `server.ts` cria o pool proprio).
+   */
+  admin?: {
+    config: Pick<
+      AdminConfig,
+      'origin' | 'sessionSecret' | 'totpKey' | 'insecureDevCookie' | 'cloudflareAccess'
+    >;
+    store: AdminStore;
+    /** Substitui o argon2 (testes rapidos). */
+    hasher?: PasswordHasher;
+    /** Substitui a validacao do JWT do Cloudflare Access (testes sem rede). */
+    accessVerifier?: AccessVerifier;
+    limits?: AdminLimits;
+    loginPerIp?: { max: number; windowMs: number };
+    now?: () => number;
+  };
   /** Silencia ou redireciona os logs (testes). */
   logStream?: Writable;
   silent?: boolean;
@@ -214,6 +237,35 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       },
     });
   });
+
+  if (opts.admin) {
+    const a = opts.admin;
+    if (!a.config.insecureDevCookie && !a.config.origin.startsWith('https://')) {
+      throw new Error('admin: ADMIN_ORIGIN precisa ser https (http so com a flag de dev)');
+    }
+    const accessVerifier =
+      a.accessVerifier ??
+      (a.config.cloudflareAccess
+        ? createCloudflareAccessVerifier(a.config.cloudflareAccess)
+        : undefined);
+    const service = new AdminAuthService({
+      store: a.store,
+      hasher: a.hasher ?? createArgon2Hasher(),
+      sessionSecret: a.config.sessionSecret,
+      totpKey: a.config.totpKey,
+      ...(a.limits ? { limits: a.limits } : {}),
+      ...(a.now ? { now: a.now } : {}),
+      log: app.log,
+    });
+    await app.register(adminPlugin, {
+      prefix: ADMIN_PREFIX,
+      origin: a.config.origin,
+      insecureDevCookie: a.config.insecureDevCookie,
+      service,
+      accessVerifier,
+      ...(a.loginPerIp ? { loginPerIp: a.loginPerIp } : {}),
+    });
+  }
 
   app.get('/health', async () => ({ status: 'ok' }));
 

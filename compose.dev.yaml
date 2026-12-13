@@ -15,6 +15,8 @@ services:
       # CONTENT_EXTRA_DIRS=/repo/packages/content/dev-units (u97..u99); vazio por padrao, e a API recusa em producao.
       CONTENT_DIR: /repo/packages/content/units
       CONTENT_EXTRA_DIRS: ${CONTENT_EXTRA_DIRS:-}
+      # So dev: cookie admin sem __Host-/Secure para http://localhost (a API recusa em producao). Ver docs/runbooks/admin-bootstrap.md.
+      ADMIN_DEV_INSECURE_COOKIE: ${ADMIN_DEV_INSECURE_COOKIE:-}
       # a imagem so instala deps do api; sem isso o pnpm tenta instalar as do web ao rodar.
       pnpm_config_verify_deps_before_run: 'false'
     volumes:

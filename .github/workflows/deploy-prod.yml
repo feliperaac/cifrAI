@@ -1,0 +1,157 @@
+# Deploy em producao (VM 192.168.20.231) por workflow_dispatch, com aprovacao do environment `production`.
+# Passos de configuracao no GitHub e na VM: docs/runbooks/vm-producao.md.
+#
+# SEGURANCA (repo PUBLICO + runner self-hosted na VM de producao):
+#   - so `workflow_dispatch` (nunca pull_request/pull_request_target/push): fork nao dispara nada aqui;
+#   - o job que roda na VM so inicia depois da aprovacao do environment `production` (restrito a `main`);
+#   - a entrada `tag` nunca e interpolada em shell: vai por env e e validada por regex;
+#   - o runner usa um label exclusivo (cifrai-prod): nenhum outro workflow deve usa-lo.
+name: deploy-prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag git-<sha> ou SHA (7 a 40 hex) ja publicada no GHCR pelo CI'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Mesmo grupo do rollback-prod: nunca dois deploys/rollbacks ao mesmo tempo. Nao cancela o que esta rodando.
+concurrency:
+  group: cifrai-prod-deploy
+  cancel-in-progress: false
+
+env:
+  TZ: America/Rio_Branco
+  IMAGE_API: ghcr.io/feliperaac/cifrai-api
+  IMAGE_WEB: ghcr.io/feliperaac/cifrai-web
+
+jobs:
+  verify:
+    name: verificar (tag, CI e imagem)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Defesa em profundidade: so a partir de main.
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      tag: ${{ steps.resolve.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validar e resolver o SHA
+        id: resolve
+        run: |
+          set -euo pipefail
+          raw="${INPUT_TAG#git-}"
+          [[ "$raw" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::tag invalida: use git-<sha> ou sha (7 a 40 hex minusculos)"; exit 1; }
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$raw" --jq .sha)" \
+            || { echo "::error::commit $raw nao existe no repositorio"; exit 1; }
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::resposta inesperada da API"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=git-$sha" >> "$GITHUB_OUTPUT"
+          echo "Deploy do commit $sha"
+
+      - name: O commit esta em main
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          st="$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status)"
+          case "$st" in
+            behind | identical) echo "ok: $SHA esta no historico de main ($st)" ;;
+            *) echo "::error::o commit nao e ancestral de main (status=$st)"; exit 1 ;;
+          esac
+
+      - name: O CI desse SHA passou
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          n="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&status=success&per_page=5" --jq '.workflow_runs | length')"
+          [ "$n" -ge 1 ] || { echo "::error::nao ha execucao do CI com sucesso (push em main) para $SHA; commits so de docs/** nao geram imagem"; exit 1; }
+          echo "ok: CI verde para $SHA"
+
+      - name: As imagens existem no GHCR
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for img in "$IMAGE_API" "$IMAGE_WEB"; do
+            docker manifest inspect "$img:$TAG" > /dev/null || { echo "::error::imagem $img:$TAG nao existe no GHCR"; exit 1; }
+            echo "ok: $img:$TAG"
+          done
+
+  deploy:
+    name: deploy na VM de producao
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    # Label exclusivo: so o runner da VM de producao. A aprovacao do environment vem ANTES de o job ir ao runner.
+    runs-on: [self-hosted, linux, cifrai-prod]
+    environment:
+      name: production
+      url: https://cifrai.feliperalab.com
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      SHA: ${{ needs.verify.outputs.sha }}
+      TAG: ${{ needs.verify.outputs.tag }}
+      DEPLOY_DIR: /opt/cifrai
+      # O smoke do deploy.sh usa estas variaveis (nao le o .env). Ajuste em Settings > Environments > production > Variables.
+      DEPLOY_SMOKE_HOST: ${{ vars.DEPLOY_SMOKE_HOST || 'cifrai.feliperalab.com' }}
+      DEPLOY_SMOKE_PORT: ${{ vars.DEPLOY_SMOKE_PORT || '8443' }}
+    steps:
+      - name: Atualizar o checkout em ${{ env.DEPLOY_DIR }}
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          # Sem credencial: o repo e publico. Falha se a arvore estiver suja (nao sobrescreve alteracao local).
+          git fetch --prune --no-tags origin main
+          git merge-base --is-ancestor "$SHA" origin/main
+          git checkout --detach "$SHA"
+          git status --porcelain --untracked-files=no | { ! grep -q .; } || { echo "::error::arvore suja em $DEPLOY_DIR"; exit 1; }
+          echo "HEAD=$(git rev-parse HEAD)"
+
+      - name: docker login no GHCR (credencial temporaria, so deste job)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          install -d -m 700 "$DOCKER_CONFIG"
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: deploy.sh prod
+        working-directory: /opt/cifrai
+        run: |
+          set -euo pipefail
+          # Backup obrigatorio (BACKUP_AGE_RECIPIENT, BACKUP_UPLOAD_CMD): modelo sem segredos em /etc/cifrai/backup.env.
+          set -a
+          . /etc/cifrai/backup.env
+          set +a
+          export BACKUP_DIR=/var/backups/cifrai
+          infra/scripts/deploy.sh prod "$TAG"
+
+      - name: Estado final
+        if: always()
+        working-directory: /opt/cifrai
+        run: |
+          IMAGE_TAG="$TAG" docker compose -f compose.yaml -f compose.prod.yaml ps || true
+
+      - name: Remover credencial do GHCR
+        if: always()
+        run: |
+          rm -rf "${DOCKER_CONFIG:-$RUNNER_TEMP/docker-config}"

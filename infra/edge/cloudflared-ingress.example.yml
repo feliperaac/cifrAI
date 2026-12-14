@@ -2,7 +2,7 @@
 # (Zero Trust > Networks > Tunnels > Public hostname), crie as mesmas linhas la em vez de editar arquivo.
 ingress:
   - hostname: dev-cifrai.feliperalab.com
-    service: http://127.0.0.1:80        # nginx de borda (infra/edge/dev-cifrai.feliperalab.com.conf)
+    service: http://127.0.0.1:80 # nginx de borda (infra/edge/dev-cifrai.feliperalab.com.conf)
   # PROD: so ligar no corte final, depois do primeiro deploy validado:
   # - hostname: cifrai.feliperalab.com
   #   service: http://127.0.0.1:80      # nginx de borda (infra/edge/cifrai.feliperalab.com.conf)

@@ -173,7 +173,10 @@ jobs:
           file: infra/docker/${{ matrix.service }}.Dockerfile
           target: prod
           push: ${{ env.PUBLICAR == 'true' }}
-          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          # git-<sha>: a tag que deploy.sh/compose.prod.yaml usam (docs/infra-docker.md); a tag so com o SHA e mantida por compatibilidade.
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:git-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

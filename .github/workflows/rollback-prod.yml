@@ -1,0 +1,98 @@
+# Rollback em producao: redeploya as IMAGENS de uma tag anterior (rollback.sh). NAO reverte migracoes.
+# Mesma protecao do deploy-prod (dispatch, so main, environment `production` com aprovacao, runner exclusivo, mesmo grupo de concurrency).
+name: rollback-prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag git-<sha> anterior (vazio = a "previous" registrada pelo ultimo deploy)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cifrai-prod-deploy
+  cancel-in-progress: false
+
+env:
+  TZ: America/Rio_Branco
+  IMAGE_API: ghcr.io/feliperaac/cifrai-api
+  IMAGE_WEB: ghcr.io/feliperaac/cifrai-web
+
+jobs:
+  verify:
+    name: verificar a tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validar a tag e a imagem
+        id: resolve
+        run: |
+          set -euo pipefail
+          if [ -z "$INPUT_TAG" ]; then
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "Sem tag: o rollback.sh usara a 'previous' registrada na VM."
+            exit 0
+          fi
+          [[ "$INPUT_TAG" =~ ^git-[0-9a-f]{40}$ ]] || { echo "::error::use a tag completa git-<sha de 40 hex> (como mostrada no deploy)"; exit 1; }
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for img in "$IMAGE_API" "$IMAGE_WEB"; do
+            docker manifest inspect "$img:$INPUT_TAG" > /dev/null || { echo "::error::imagem $img:$INPUT_TAG nao existe no GHCR"; exit 1; }
+          done
+          echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+
+  rollback:
+    name: rollback na VM de producao
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, cifrai-prod]
+    environment:
+      name: production
+      url: https://cifrai.feliperalab.com
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      DEPLOY_SMOKE_HOST: ${{ vars.DEPLOY_SMOKE_HOST || 'cifrai.feliperalab.com' }}
+      DEPLOY_SMOKE_PORT: ${{ vars.DEPLOY_SMOKE_PORT || '8443' }}
+    steps:
+      - name: docker login no GHCR (credencial temporaria, so deste job)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          install -d -m 700 "$DOCKER_CONFIG"
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # O checkout em /opt/cifrai NAO muda: o rollback.sh usa o compose/Caddyfile atuais com as imagens da tag antiga.
+      - name: rollback.sh prod
+        working-directory: /opt/cifrai
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG" ]; then
+            infra/scripts/rollback.sh prod "$TAG"
+          else
+            infra/scripts/rollback.sh prod
+          fi
+
+      - name: Remover credencial do GHCR
+        if: always()
+        run: |
+          rm -rf "${DOCKER_CONFIG:-$RUNNER_TEMP/docker-config}"
